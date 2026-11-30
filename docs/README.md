@@ -17,7 +17,7 @@
 | 两个平台、三个程序、产线上怎么部署 | [ddd/13](ddd/13-two-programs.md)、[ddd/08](ddd/08-platforms-and-training.md) |
 | 检测记录、复判、检测图像留多久 | [ddd/14](ddd/14-inspection-records.md)、[ddd/17](ddd/17-review.md)、[ddd/18](ddd/18-image-cache.md) |
 | 样本、数据集、模型仓库、训练 | [ddd/08](ddd/08-platforms-and-training.md)、[poc-13 报告](poc/poc-13-report.md)、[dev/training-demo](dev/training-demo.md) |
-| 方案助手（自动搭方案、调参、大模型顾问） | [ddd/07](ddd/07-recipe-assistant.md) |
+| 方案助手（自动搭方案、调参、大模型顾问） | [ddd/07](ddd/07-recipe-assistant.md)；在界面上用它：[ddd/19](ddd/19-assistant-web.md)（草案） |
 | HTTP 接口 | [dev/http-api](dev/http-api.md) |
 | 界面 | [web/README](../web/README.md)、[dev/web-demo](dev/web-demo.md) |
 | 新增算子 | [dev/how-to-add-operator](dev/how-to-add-operator.md) |
@@ -36,7 +36,7 @@
 | [ddd/05-tactical-design](ddd/05-tactical-design.md) | 各上下文的聚合、不变量、事件 | 现行。它是**目标设计**：有的部分还没实现，实现到哪一步看下面各篇 |
 | [01-requirements](01-requirements.md) | 需求规格（需求编号 AUT-xx、REL-xx……的出处） | 现行 |
 
-**一个功能一篇**（都写着“已实现”和日期；每篇末尾有“定下来的决定”和“还没有的”）
+**一个功能一篇**（除了标着“草案”的，都写着“已实现”和日期；每篇末尾有“定下来的决定”和“还没有的”）
 
 | 文档 | 功能 |
 |---|---|
@@ -52,6 +52,7 @@
 | [ddd/16](ddd/16-release-bundle.md) | 上线包文件 |
 | [ddd/17](ddd/17-review.md) | 复判 |
 | [ddd/18](ddd/18-image-cache.md) | 短期图像缓存 |
+| [ddd/19](ddd/19-assistant-web.md) | 界面上的方案助手（**草案，还没有实现**；有待确认的决定） |
 
 **怎么用**（`dev/`）：[build](dev/build.md)、[operators](dev/operators.md)、[http-api](dev/http-api.md)、[web-demo](dev/web-demo.md)、[training-demo](dev/training-demo.md)、[how-to-add-operator](dev/how-to-add-operator.md)、[logging-and-crash-dumps](dev/logging-and-crash-dumps.md)
 
