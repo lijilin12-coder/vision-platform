@@ -14,7 +14,7 @@ curl http://127.0.0.1:8750/api/health
 
 `web/dist` 存在的话（界面编译好了，见 [web/README.md](../../web/README.md)），服务同时把界面交给浏览器：打开 http://127.0.0.1:8750/ 就是方案编辑器。
 
-有方案编排、调试运行、上线包、工位的接口；训练、方案助手、方案包的接口以后再加。
+有方案编排、调试运行、上线包、工位、方案助手的接口；训练、方案包的接口以后再加。
 
 ## 1. 约定
 
@@ -47,7 +47,7 @@ curl http://127.0.0.1:8750/api/health
 
 | 请求 | 请求体 | 说明 |
 |---|---|---|
-| `GET /api/recipes` | | 列出方案：`id`、`name` |
+| `GET /api/recipes` | | 列出方案：`id`、`name`、`candidateOf`（这个方案是某个**还没被采纳**的助手会话的候选方案时，是那个会话的 ID；否则是 `null`。界面的“打开方案”里不列候选方案） |
 | `POST /api/recipes` | `{"name": "亮斑检测"}` | 新建 |
 | `GET /api/recipes/{id}` | | 取草稿：`nodes`、`edges`、`templates` |
 | `POST /api/recipes/{id}/nodes` | `{"operatorId": "vision.threshold"}` | 加节点。回复里多一个 `addedNodeId` |
@@ -101,6 +101,44 @@ curl http://127.0.0.1:8750/api/health
 `records` 是保存在磁盘上的（[说明](../ddd/14-inspection-records.md)），服务重启之后还在。每一条比 `recent` 里的多：
 `id`（记录的编号，越新的越大）、`time`（UTC）和 `timeMs`、`recipeVersionId`、`imageState`、`review`（最近一次复判：`truth`、`kind` 是 `correct` / `false_alarm` / `miss` / `was_error`、`note`、`reviewer`、`time`；没复判过是 `null`）。
 `imageState` 说的是当时的图像现在的情况（[说明](../ddd/18-image-cache.md)）：`kept` 长期保留着、`cached` 在短期缓存里（默认 72 小时后清掉，复判之后转成长期保留）、`expired` 已经清掉了、`none` 当时就没留。是 `kept` 或 `cached` 时，用 `GET /api/stations/{id}/records/{记录的 id}/image` 取。
+
+### 方案助手
+
+设计和理由见 [ddd/19](../ddd/19-assistant-web.md)。助手的一次会话要跑几十秒到几分钟，所以它在**后台运行**：开始的请求马上回复，之后用 `GET` 看进度。
+
+| 请求 | 请求体 | 说明 |
+|---|---|---|
+| `GET /api/assist/workflows` | | 工作流：`id`、`version`、`name`、`description`、`nodes`（`key`、`operatorId`）、`tunables`（可调项：`name`、`min`、`max`、`initial`、`hint`）、`templateSlots`（不为空：需要匹配模板，界面上还不支持） |
+| `POST /api/assist/workflows` | 工作流的 JSON（格式见 `samples/workflows/`） | 导入一个工作流，回复 201 和它。同一个 `id` 再导入就是替换。不合规则：422 |
+| `GET /api/assist/advisors` | | 能选的顾问：`id`、`name`、`external`（会不会把数据发到本机之外）、`endpoint`（发到哪个主机）、`available`、`unavailableReason`。总有一个 `search`（参数搜索，不用大模型）；大模型顾问要在启动服务时用 `--llm <配置文件>` 给，**不能通过接口添加** |
+| `GET /api/assist/sessions` | | 会话的列表，新的在前。每个只有摘要：`sessionId`、`goal`、`workflowId`、`workflowName`、`advisor`、`status`、`running`、`endReason`、`rounds`、`tuningMeetsCriteria`、`startedAtMs` |
+| `POST /api/assist/sessions` | `{"goldenSetId", "workflowId", "advisorId"}` 必填；`goal`、`dataSharing`（`no-images` 默认 / `thumbnails` / `originals`）、`maxRounds`（30）、`maxSeconds`（300）、`hardeningRounds`（8）、`blindFraction`（0.3）、`seed` 可以不给 | 开始一次会话：回复 201 和会话（`running` 是 `true`）。任务书有问题：当场回复 422 / 404 和原因。**同一时间只能跑一个**，已经有一个在跑：422 `assistant.busy` |
+| `GET /api/assist/sessions/{id}` | | 会话的全部内容（见下）。进行中隔一秒问一次 |
+| `POST /api/assist/sessions/{id}/cancel` | | 请它停下。**两轮之间生效**（正在等大模型回答时要等这一次调用结束）；停下之后照常做盲测、出报告，仍然可以采纳。回复里 `cancelRequested` 是 `true`。没有在运行：422 `assistant.not_running` |
+| `POST /api/assist/sessions/{id}/adopt` | | 采纳：候选方案成为一份普通的草稿（**不是发布**）。还没结束、已经处理过：422 |
+| `POST /api/assist/sessions/{id}/abandon` | | 放弃。还在运行时拒绝：422 `assistant.still_running`（先取消，等它停下来） |
+| `GET /api/assist/sessions/{id}/report` | | 完整的报告，Markdown 文字，和 `vision-cli assist show` 看到的一样 |
+
+会话的回复里（摘要的那些之外）：
+
+- `status`：`in-progress` / `ended` / `adopted` / `abandoned`——会话记录里写的。`running`：这个服务进程里有没有线程正在跑它。
+  **`status` 是 `in-progress` 而 `running` 是 `false`**：服务在它运行的时候被关掉过。它不会接着跑，只能放弃
+- `endReason`：`criteria-met` 达标 / `budget-exhausted` 预算用完 / `advisor-finished` 顾问建议结束 / `cancelled` / `failed`；`failure` 是出错的原因
+- `phase`：`tuning` 调参 / `hardening` 加固 / `finishing` 循环结束了、正在做盲测和报告 / `done`
+- `roundList`：每一轮——`index`、`hardening`、`seconds`、`changes`（`name`、`from`、`to`）、`rationale`（顾问的理由）、`outcome`（`pending` / `applied` / `rejected` / `finished` / `abandoned`）、`rejectReason`、`decision`（`kept` / `rolled-back` / `none`）、`evaluation`、`robustnessFailed`（稳健性检查里没过的项数，没做是 -1）
+- `baseline`、`tuning`、`blind`：三次评估（初始参数的、最好的候选方案在调参集上的、在盲测集上的；还没做的是 `null`）。每个有 `total`、`truthOk`、`truthNg`、`misses`、`falseAlarms`、`errors`、`meetsCriteria`、`wrongCaseIds`
+- `tunables`：每个可调项的范围、初始值、目前最好的值（`best`）
+- `robustness`、`robustnessWhenFirstMet`：稳健性检查（最终的、刚达标时的），每项有 `kind`、`level`、`misses`、`falseAlarms`、`errors`、`meetsCriteria`
+- `candidateRecipeId`、`overfitSuspected`、`notes`、`maxRounds`、`maxSeconds`、`maxHardeningRounds`、`kept`、`rolledBack`、`rejected`
+
+> `rationale` 可能是大模型写的，是从外面来的内容：显示时只能当纯文字，不要当成 HTML。
+
+```bash
+curl -s $B/assist/workflows -H "$J" --data-binary @samples/workflows/bright-spot.json
+curl -s $B/assist/sessions -H "$J" -d '{"goldenSetId":"<基准图集的 id>","workflowId":"bright-spot","advisorId":"search","goal":"检出亮斑"}'
+curl -s $B/assist/sessions/<sessionId>                  # 隔一会儿问一次，直到 running 是 false
+curl -s -X POST $B/assist/sessions/<sessionId>/adopt
+```
 
 调试运行的回复：
 
@@ -167,4 +205,5 @@ curl -s -X POST $B/recipes/$R/publish
 | 接口层（只做翻译，没有业务规则） | `apps/runtime/http_api.cpp` |
 | 服务的入口 | `apps/runtime/main.cpp` |
 | 两个程序共用的组装 | `apps/common/platform.h` |
+| 让方案助手在后台运行 | `apps/common/assist_runner.h` |
 | 测试（启动真的服务，用 HTTP 客户端访问） | `tests/http_api_test.cpp` |

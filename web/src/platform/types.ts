@@ -67,6 +67,9 @@ export interface Recipe {
 export interface RecipeSummary {
   id: string;
   name: string;
+  // 这个方案是某个还没被采纳的助手会话的候选方案时，是那个会话的 ID；否则是 null。
+  // “打开方案”里不列候选方案：采纳之后它才是用户自己的草稿
+  candidateOf?: string | null;
 }
 
 export interface UploadedImage {
@@ -280,4 +283,129 @@ export class PlatformError extends Error {
   ) {
     super(message);
   }
+}
+
+// ---- 方案助手（docs/ddd/19-assistant-web.md）----
+
+// 工作流里声明的一个可调项；在会话里还带着“目前最好的值”
+export interface AssistTunable {
+  name: string; // “节点.参数”，例如 bin.value
+  min: number;
+  max: number;
+  initial: number;
+  best: number;
+  hint: string;
+}
+
+// 工作流：针对一类检测任务的方案骨架。结构是固定的，助手只调它声明的可调项
+export interface Workflow {
+  id: string;
+  version: number;
+  name: string;
+  description: string;
+  nodes: { key: string; operatorId: string }[];
+  tunables: AssistTunable[];
+  templateSlots: { name: string; from: string; hint: string }[]; // 不为空：需要匹配模板，界面上还不支持
+}
+
+// 方案顾问：回答“下一步建议怎么改”的角色
+export interface Advisor {
+  id: string;
+  name: string;
+  external: boolean; // 会不会把数据发到本机之外
+  endpoint: string; // 发到哪里（主机名）
+  available: boolean;
+  unavailableReason: string;
+}
+
+export interface AssistEvaluation {
+  total: number;
+  truthOk: number;
+  truthNg: number;
+  misses: number; // 漏检
+  falseAlarms: number; // 误报
+  errors: number;
+  meanMs: number;
+  maxMs: number;
+  meetsCriteria: boolean;
+  wrongCaseIds: string[];
+}
+
+// 稳健性检查的一项：对图像做了某种扰动之后，调参集上判得怎么样
+export interface AssistRobustness {
+  kind: string; // brightness / noise
+  level: number;
+  total: number;
+  misses: number;
+  falseAlarms: number;
+  errors: number;
+  meetsCriteria: boolean;
+}
+
+export interface AssistRound {
+  index: number;
+  hardening: boolean; // 属于加固阶段
+  seconds: number;
+  changes: { name: string; from: number; to: number }[];
+  rationale: string; // 顾问的理由。可能是大模型写的：只能当纯文字显示
+  outcome: "pending" | "applied" | "rejected" | "finished" | "abandoned";
+  rejectReason: string;
+  decision: "kept" | "rolled-back" | "none";
+  evaluation: AssistEvaluation | null;
+  robustnessFailed: number; // 稳健性检查里有几项没过；没做是 -1
+}
+
+// 会话列表里的一项
+export interface AssistSummary {
+  sessionId: string;
+  goal: string;
+  workflowId: string;
+  workflowName: string;
+  advisor: string;
+  status: "in-progress" | "ended" | "adopted" | "abandoned";
+  running: boolean; // 后端有没有线程正在跑它。status 是 in-progress 而它是 false：被中断了（服务重启过）
+  endReason: "none" | "criteria-met" | "budget-exhausted" | "advisor-finished" | "cancelled" | "failed";
+  rounds: number;
+  tuningMeetsCriteria: boolean;
+  startedAtMs: number;
+}
+
+export interface AssistSession extends AssistSummary {
+  cancelRequested: boolean;
+  failure: string; // 在后台出错停下时的原因
+  candidateRecipeId: string;
+  goldenSetId: string;
+  dataSharing: string;
+  phase: "tuning" | "hardening" | "finishing" | "done";
+  maxRounds: number;
+  maxSeconds: number;
+  maxHardeningRounds: number;
+  hardeningRounds: number;
+  seconds: number;
+  kept: number;
+  rolledBack: number;
+  rejected: number;
+  tunables: AssistTunable[];
+  roundList: AssistRound[];
+  baseline: AssistEvaluation | null; // 工作流初始参数的评估
+  tuning: AssistEvaluation | null; // 最好的候选方案在调参集上的
+  blind: AssistEvaluation | null; // 在盲测集上的（循环结束之后才有）
+  overfitSuspected: boolean;
+  robustness: AssistRobustness[];
+  robustnessWhenFirstMet: AssistRobustness[];
+  valuesWhenFirstMet: Record<string, number>;
+  notes: string[];
+}
+
+// 检测任务书：交给助手的输入
+export interface NewAssistSession {
+  goal: string;
+  goldenSetId: string;
+  workflowId: string;
+  advisorId: string;
+  dataSharing: "no-images" | "thumbnails" | "originals";
+  maxRounds: number;
+  maxSeconds: number;
+  hardeningRounds: number;
+  blindFraction: number; // 小数：0.3 就是留出 30% 作盲测
 }

@@ -1,8 +1,9 @@
 # 19 界面上的方案助手
 
-> 状态：**草案，还没有实现**（2026-11-30）。对应需求 AST-02、04、06、07、08 里“人怎么用”的那一半。
+> 状态：**已实现第一版**（2026-11-30）。对应需求 AST-02、04、06、07、08 里“人怎么用”的那一半。
 > 方案助手本身的设计在 [07](07-recipe-assistant.md)，这一篇只讲：怎么让它能在界面上用。
-> §9 是**请确认的决定**，动手写代码之前要先定下来。
+> §9 是**请确认的决定**：第一版是按每一条的“建议”做的，还没有逐条确认。哪一条想换一种做法，改起来都不大。
+> 怎么用：[web-demo](../dev/web-demo.md) §10；接口：[http-api](../dev/http-api.md)。
 
 ## 1. 要解决什么
 
@@ -138,9 +139,11 @@ public:
     // 顾问改成每次运行时给；monitor 可以不给
     Result<SessionView> run(const AssistRequest& request, RecipeAdvisor& advisor, RunMonitor* monitor = nullptr);
     // adopt、abandon、getSession、listSessions 不变
-    // 新增：工作流的清单（见 4.3）
+    // 新增：工作流的清单 listWorkflows()（见 4.3）
 };
 ```
+
+还有一处顺带改的：会话开始之后如果中途做不下去（图像读不出来、仓储写不进去……），以前 `run()` 直接返回错误，会话记录停在“进行中”；现在先把会话记为**“出错结束”**再返回。以前命令行的人看得到错误信息，问题不大；在后台运行时没有人盯着，留一个永远“进行中”的会话就说不清了。`AssistRunner` 把出错的原因记在内存里，接口里是 `failure` 字段。
 
 为什么是“监视器”，而不是把 `run()` 拆成“开始”和“走一轮”两个函数让外面来循环：循环是助手最核心的逻辑（07 §3“循环是我们的”），它现在完整地待在应用服务的一个函数里，从头读到尾就能看懂。拆开的话，循环中间的状态（候选方案里节点的 ID 对应工作流里的哪个名字、目前最好的那次的观察结果）都得另外存起来再读回来，改动大得多，也更容易出错。
 
@@ -190,7 +193,7 @@ VISION_LLM_API_KEY=…  ./build/apps/vision-runtime --data ./vision-data --llm s
 | `startedAtMs` | 开始的时间。会话聚合要新记这一项；以前的会话记录里没有，显示为空 |
 | `phase` | `tuning` 调参 / `hardening` 加固 / `finishing` 循环结束了、正在做盲测和报告 / `done` |
 | `tunables` | 每个可调项：名字、范围、初始值、现在最好的值、给人看的说明 |
-| `rounds` | 每一轮（见下表） |
+| `roundList` | 每一轮（见下表）。原来就有一个 `rounds` 是轮数，所以这个叫 `roundList` |
 | `baseline`、`tuning`、`blind` | 三次评估：初始参数的、最好的候选方案在调参集上的、在盲测集上的（没做时为空） |
 | `robustness`、`robustnessWhenFirstMet` | 稳健性检查的结果：最终的、刚达标时的 |
 | `valuesWhenFirstMet` | 刚达标时的参数 |
@@ -210,7 +213,9 @@ VISION_LLM_API_KEY=…  ./build/apps/vision-runtime --data ./vision-data --llm s
 
 盲测集的结果可以给**人**看——A3 说的是**顾问**看不到。并且盲测只在循环结束之后才做（A7），进行中 `blind` 一直是空的。
 
-**工作流**：`AssistService` 新增 `listWorkflows()`，返回每个工作流的 ID、版本、名字、说明、节点（名字和用的算子）、可调项、稳健性检查、模板槽。再加 `importWorkflow(JSON 文字)`：检查（工作流聚合自己的不变量）通过之后存进数据目录。
+**工作流**：`AssistService` 新增 `listWorkflows()`，返回每个工作流的 ID、版本、名字、说明、节点（名字和用的算子）、可调项、模板槽。
+
+导入工作流不经过应用服务：解析 JSON 是适配器的事（`JsonWorkflowRepository`），所以给它加了 `importText(JSON 文字)`，和命令行用的 `importFile` 走同一段代码——先按工作流聚合自己的不变量检查，通过了才存进数据目录。
 
 ### 4.4 HTTP 接口
 
@@ -223,7 +228,7 @@ VISION_LLM_API_KEY=…  ./build/apps/vision-runtime --data ./vision-data --llm s
 | `GET /api/assist/advisors` | | 能选的顾问：`id`、`name`、`external`（是不是会把数据发到本机之外）、`endpoint`（发到哪个地址，只有主机名）、`available`、`unavailableReason` |
 | `GET /api/assist/sessions` | | 会话的列表，新的在前。每个只有摘要：`sessionId`、`goal`、`workflowName`、`advisor`、`status`、`running`、`endReason`、`rounds`、`tuningMeetsCriteria`、`startedAtMs` |
 | `POST /api/assist/sessions` | `{"goal", "goldenSetId", "workflowId", "advisorId", "dataSharing", "maxRounds", "maxSeconds", "hardeningRounds", "blindFraction", "seed"}`，前四个之外都可以不给 | 开始一次会话。回复 201 和会话（这时 `running` 是 `true`）。任务书有问题：422 和原因。已经有一个在跑：422 `assistant.busy` |
-| `GET /api/assist/sessions/{id}` | | 会话的全部内容（4.3），外加 `running`、`cancelRequested`、`candidateRecipeId`。界面在会话进行中隔一秒问一次 |
+| `GET /api/assist/sessions/{id}` | | 会话的全部内容（4.3），外加 `running`、`cancelRequested`、`failure`（在后台出错停下时的原因）、`candidateRecipeId`。界面在会话进行中隔一秒问一次 |
 | `POST /api/assist/sessions/{id}/cancel` | | 请求取消。回复会话（`cancelRequested` 变成 `true`；真正停下要等这一轮结束）。不在运行：422 `assistant.not_running` |
 | `POST /api/assist/sessions/{id}/adopt` | | 采纳（A8）。会话还没结束、已经处理过：422，原因是聚合给的 |
 | `POST /api/assist/sessions/{id}/abandon` | | 放弃。**还在运行时拒绝**（422 `assistant.still_running`“先取消，等它停下来”） |
@@ -256,6 +261,7 @@ VISION_LLM_API_KEY=…  ./build/apps/vision-runtime --data ./vision-data --llm s
 | `src/components/AssistantPage.vue`（新） | 只做显示 |
 | `src/App.vue` | 导航加一项；“在编辑器里查看”时切到编辑页并打开那个方案 |
 | `src/editor.ts` | 方案列表里去掉 `candidateOf` 不为空的；打开一个没采纳的候选方案时显示一条提示（见 §8） |
+| `e2e/assistant.e2e.mjs`（新） | 端到端测试，`npm run e2e` 会跑它 |
 
 `assistant.ts` 里的状态：
 
@@ -307,7 +313,7 @@ interface AssistantState {
 
 ## 7. 分几步做
 
-一步一个 PR，每一步做完都是能用、能测的：
+三步都做完了（在同一个分支上，一步一个提交），每一步做完都是能用、能测的：
 
 | 步 | 内容 | 做完之后 |
 |---|---|---|
@@ -329,6 +335,8 @@ interface AssistantState {
 - 训练、模型仓库、方案包的页面
 
 ## 9. 请确认的决定
+
+第一版是按“我的建议”那一列做的。确认之后把这一节改成“定下来的决定”。
 
 | # | 决定 | 我的建议和理由 | 另一种做法 |
 |---|---|---|---|

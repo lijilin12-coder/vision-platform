@@ -8,7 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
-    "e2e": "node e2e/editor.e2e.mjs"
+    "e2e": "node e2e/editor.e2e.mjs && node e2e/assistant.e2e.mjs"
   },
   "dependencies": {
     "@vue-flow/background": "^1.3.2",

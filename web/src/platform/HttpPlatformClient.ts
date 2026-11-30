@@ -1,6 +1,6 @@
 import type { PlatformClient } from "./PlatformClient";
 import { PlatformError } from "./types";
-import type { Acceptance, DebugRun, GoldenSet, NewGoldenSet, ModelInfo, OperatorMeta, ParamValue, Recipe, RecipeSummary, QualitySummary, RecordQuery, Release, Roi, SavedRecord, Station, UploadedImage } from "./types";
+import type { Advisor, AssistSession, AssistSummary, NewAssistSession, Workflow, Acceptance, DebugRun, GoldenSet, NewGoldenSet, ModelInfo, OperatorMeta, ParamValue, Recipe, RecipeSummary, QualitySummary, RecordQuery, Release, Roi, SavedRecord, Station, UploadedImage } from "./types";
 
 // PlatformClient 的 HTTP 实现：对着 vision-runtime 的接口（docs/dev/http-api.md）。
 // 整个界面里，只有这个文件发 HTTP 请求。
@@ -151,6 +151,44 @@ export class HttpPlatformClient implements PlatformClient {
   }
   stationFrameUrl(stationId: string, sequence: number) {
     return `${this.base}/api/stations/${stationId}/frame?s=${sequence}`;
+  }
+
+  async listWorkflows() {
+    return (await this.request<{ workflows: Workflow[] }>("GET", "/api/assist/workflows")).workflows;
+  }
+  async importWorkflow(jsonText: string) {
+    let response: Response;
+    try {
+      // 文件的内容原样发过去：格式对不对由后端检查，原因也由后端说
+      response = await fetch(this.base + "/api/assist/workflows", { method: "POST", headers: { "Content-Type": "application/json" }, body: jsonText });
+    } catch {
+      throw new PlatformError("连不上后端服务（vision-runtime 是不是没有启动？）", "client.unreachable", 0);
+    }
+    return this.read<Workflow>(response);
+  }
+  async listAdvisors() {
+    return (await this.request<{ advisors: Advisor[] }>("GET", "/api/assist/advisors")).advisors;
+  }
+  async listAssistSessions() {
+    return (await this.request<{ sessions: AssistSummary[] }>("GET", "/api/assist/sessions")).sessions;
+  }
+  startAssistSession(brief: NewAssistSession) {
+    return this.request<AssistSession>("POST", "/api/assist/sessions", brief);
+  }
+  getAssistSession(sessionId: string) {
+    return this.request<AssistSession>("GET", `/api/assist/sessions/${sessionId}`);
+  }
+  cancelAssistSession(sessionId: string) {
+    return this.request<AssistSession>("POST", `/api/assist/sessions/${sessionId}/cancel`, {});
+  }
+  adoptAssistSession(sessionId: string) {
+    return this.request<AssistSession>("POST", `/api/assist/sessions/${sessionId}/adopt`, {});
+  }
+  abandonAssistSession(sessionId: string) {
+    return this.request<AssistSession>("POST", `/api/assist/sessions/${sessionId}/abandon`, {});
+  }
+  assistReportUrl(sessionId: string) {
+    return `${this.base}/api/assist/sessions/${sessionId}/report`;
   }
 
   imageUrl(imageId: string) {

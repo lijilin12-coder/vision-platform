@@ -17,8 +17,11 @@ export interface Position {
 export interface EditorState {
   operators: OperatorMeta[];
   models: ModelInfo[];
-  recipes: RecipeSummary[];
+  recipes: RecipeSummary[]; // “打开方案”里列的：不含没被采纳的助手候选方案
   recipe: Recipe | null;
+  // 打开着的方案是某个助手会话的候选方案、还没被采纳时，是那个会话的 ID；否则是 null。
+  // 这时界面上要提醒：改了它，助手的报告就和它对不上了
+  candidateOf: string | null;
   positions: Record<string, Position>; // 节点在画布上的位置。只存在浏览器里，不属于方案
   selectedNodeId: string | null;
   selectedPort: string | null; // 预览哪个输出；空表示自动挑一个
@@ -44,6 +47,7 @@ export function createEditor(client: PlatformClient, options: { autoRunDelayMs?:
     models: [],
     recipes: [],
     recipe: null,
+    candidateOf: null,
     positions: {},
     selectedNodeId: null,
     selectedPort: null,
@@ -55,6 +59,13 @@ export function createEditor(client: PlatformClient, options: { autoRunDelayMs?:
     notice: null,
     publishedVersionId: null,
   });
+
+  // 重新取方案的列表。助手的候选方案在被采纳之前不算用户自己的草稿：不列出来，只记下“打开着的这个是不是”
+  async function loadRecipeList() {
+    const all = await client.listRecipes();
+    state.recipes = all.filter((r) => !r.candidateOf);
+    state.candidateOf = all.find((r) => r.id === state.recipe?.id)?.candidateOf ?? null;
+  }
 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let runToken = 0;
@@ -185,8 +196,14 @@ export function createEditor(client: PlatformClient, options: { autoRunDelayMs?:
 
     async init() {
       await attempt(async () => {
-        [state.operators, state.models, state.recipes] = await Promise.all([client.listOperators(), client.listModels(), client.listRecipes()]);
+        [state.operators, state.models] = await Promise.all([client.listOperators(), client.listModels()]);
+        await loadRecipeList();
       });
+    },
+
+    // 方案的列表可能在别的页面上变了（例如在助手页面采纳了一个候选方案）
+    async refreshRecipes() {
+      await attempt(loadRecipeList);
     },
 
     async openRecipe(recipeId: string) {
@@ -197,6 +214,7 @@ export function createEditor(client: PlatformClient, options: { autoRunDelayMs?:
         state.selectedPort = null;
         state.run = null;
         adopt(recipe);
+        await loadRecipeList();
         scheduleRun();
       });
     },
@@ -208,7 +226,7 @@ export function createEditor(client: PlatformClient, options: { autoRunDelayMs?:
         state.selectedNodeId = null;
         state.run = null;
         adopt(recipe);
-        state.recipes = await client.listRecipes();
+        await loadRecipeList();
       });
     },
 

@@ -1,6 +1,6 @@
 import type { PlatformClient } from "./PlatformClient";
 import { PlatformError } from "./types";
-import type { Acceptance, GoldenSet, NewGoldenSet, DebugRun, InspectionRecord, OperatorMeta, ParamValue, Recipe, Release, Roi, Station, QualitySummary, RecordQuery, SavedRecord } from "./types";
+import type { Advisor, AssistRound, AssistSession, NewAssistSession, Workflow, Acceptance, GoldenSet, NewGoldenSet, DebugRun, InspectionRecord, OperatorMeta, ParamValue, Recipe, Release, Roi, Station, QualitySummary, RecordQuery, SavedRecord } from "./types";
 
 // 测试用的假后端：在内存里记着方案，按很少的几条规则回答。
 // 有了它，编辑器的状态和操作可以不启动 vision-runtime、不开浏览器就测。
@@ -46,7 +46,9 @@ export class FakePlatformClient implements PlatformClient {
     return [];
   }
   async listRecipes() {
-    return [...this.recipes.values()].map((r) => ({ id: r.id, name: r.name }));
+    // 没被采纳的候选方案带着 candidateOf
+    const candidateOf = (id: string) => this.assistSessions.find((s) => s.candidateRecipeId === id && s.status !== "adopted")?.sessionId ?? null;
+    return [...this.recipes.values()].map((r) => ({ id: r.id, name: r.name, candidateOf: candidateOf(r.id) }));
   }
   async createRecipe(name: string) {
     const recipe: Recipe = { id: `r${++this.counter}`, name, nodes: [], edges: [], templates: [] };
@@ -273,6 +275,130 @@ export class FakePlatformClient implements PlatformClient {
   }
   stationFrameUrl(stationId: string, sequence: number) {
     return `/api/stations/${stationId}/frame?s=${sequence}`;
+  }
+
+  // ---- 方案助手 ----
+  // 假的会话：每问一次（getAssistSession）就往前走一轮，走满 assistRoundsToFinish 轮达标结束。
+  // 这样测试可以一步一步地看“进行中 → 结束”，不需要定时器。
+  workflows: Workflow[] = [
+    { id: "bright-spot", version: 1, name: "亮斑检测", description: "灰度 → 阈值 → 连通域 → 数量判定",
+      nodes: [{ key: "input", operatorId: "vision.image_input" }, { key: "bin", operatorId: "vision.threshold" }],
+      tunables: [{ name: "bin.value", min: 0, max: 255, initial: 100, best: 100, hint: "比背景亮、比亮斑暗" }], templateSlots: [] },
+    { id: "locate-width", version: 1, name: "定位后测量宽度", description: "先定位再测量",
+      nodes: [{ key: "match", operatorId: "vision.template_match" }],
+      tunables: [{ name: "caliper.smooth", min: 1, max: 21, initial: 3, best: 3, hint: "" }],
+      templateSlots: [{ name: "locator", from: "gray.image", hint: "框零件上不对称的特征" }] },
+  ];
+  advisors: Advisor[] = [
+    { id: "search", name: "参数搜索（不用大模型，什么都不外发）", external: false, endpoint: "", available: true, unavailableReason: "" },
+    { id: "llm.demo", name: "大模型 demo", external: true, endpoint: "llm.example.com", available: true, unavailableReason: "" },
+    { id: "llm.nokey", name: "大模型 nokey", external: true, endpoint: "llm.example.com", available: false, unavailableReason: "环境变量 VISION_LLM_API_KEY 没有设置" },
+  ];
+  assistSessions: AssistSession[] = [];
+  assistBriefs: NewAssistSession[] = []; // 收到过的任务书
+  assistRoundsToFinish = 3;
+  assistPolls = 0; // getAssistSession 被调用了几次
+
+  private needSession(sessionId: string): AssistSession {
+    const session = this.assistSessions.find((s) => s.sessionId === sessionId);
+    if (!session) throw new PlatformError(`找不到助手会话 ${sessionId}`, "assistant.session_not_found", 404);
+    return session;
+  }
+  private finish(s: AssistSession, reason: AssistSession["endReason"]) {
+    const met = reason === "criteria-met";
+    s.running = false;
+    s.status = "ended";
+    s.endReason = reason;
+    s.phase = "done";
+    s.tuningMeetsCriteria = met;
+    s.tuning = { total: 11, truthOk: 6, truthNg: 5, misses: 0, falseAlarms: met ? 0 : 3, errors: 0, meanMs: 1, maxMs: 2, meetsCriteria: met, wrongCaseIds: [] };
+    s.blind = { total: 5, truthOk: 2, truthNg: 3, misses: 0, falseAlarms: 0, errors: 0, meanMs: 1, maxMs: 2, meetsCriteria: true, wrongCaseIds: [] };
+  }
+  async listWorkflows() {
+    return this.workflows;
+  }
+  async importWorkflow(jsonText: string) {
+    let parsed: { id?: string; name?: string };
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      throw new PlatformError("工作流文件格式不对", "workflow.bad_file", 422);
+    }
+    const workflow: Workflow = { id: parsed.id ?? "", version: 1, name: parsed.name ?? "", description: "", nodes: [], tunables: [], templateSlots: [] };
+    this.workflows = [...this.workflows.filter((w) => w.id !== workflow.id), workflow];
+    return workflow;
+  }
+  async listAdvisors() {
+    return this.advisors;
+  }
+  async listAssistSessions() {
+    return [...this.assistSessions].reverse().map((s) => this.copySession(s));
+  }
+  async startAssistSession(brief: NewAssistSession) {
+    const workflow = this.workflows.find((w) => w.id === brief.workflowId);
+    if (!workflow) throw new PlatformError(`找不到工作流 ${brief.workflowId}`, "assistant.workflow_not_found", 404);
+    if (this.assistSessions.some((s) => s.running)) throw new PlatformError("已经有一个助手会话在运行。等它结束，或者先取消它", "assistant.busy", 422);
+    if (brief.maxRounds < 1) throw new PlatformError("预算必须大于 0", "assistant.bad_budget", 422);
+    this.assistBriefs.push({ ...brief });
+    const candidate = await this.createRecipe(`助手候选 - ${workflow.name}`);
+    const session: AssistSession = {
+      sessionId: `as-${this.assistSessions.length + 1}`, goal: brief.goal, workflowId: workflow.id, workflowName: workflow.name, advisor: brief.advisorId,
+      status: "in-progress", running: true, endReason: "none", rounds: 0, tuningMeetsCriteria: false, startedAtMs: 1000 + this.assistSessions.length,
+      cancelRequested: false, failure: "", candidateRecipeId: candidate.id, goldenSetId: brief.goldenSetId, dataSharing: brief.dataSharing, phase: "tuning",
+      maxRounds: brief.maxRounds, maxSeconds: brief.maxSeconds, maxHardeningRounds: brief.hardeningRounds, hardeningRounds: 0, seconds: 0, kept: 0, rolledBack: 0, rejected: 0,
+      tunables: JSON.parse(JSON.stringify(workflow.tunables)), roundList: [],
+      baseline: { total: 11, truthOk: 6, truthNg: 5, misses: 0, falseAlarms: 6, errors: 0, meanMs: 1, maxMs: 2, meetsCriteria: false, wrongCaseIds: [] },
+      tuning: null, blind: null, overfitSuspected: false, robustness: [], robustnessWhenFirstMet: [], valuesWhenFirstMet: {}, notes: [],
+    };
+    this.assistSessions.push(session);
+    return this.copySession(session);
+  }
+  private copySession(s: AssistSession): AssistSession {
+    return JSON.parse(JSON.stringify(s));
+  }
+  async getAssistSession(sessionId: string) {
+    this.assistPolls++;
+    const s = this.needSession(sessionId);
+    if (s.running) {
+      if (s.cancelRequested) {
+        this.finish(s, "cancelled");
+      } else {
+        const last = s.roundList.length + 1 >= this.assistRoundsToFinish;
+        const from = s.tunables[0].best, to = from + 30;
+        const round: AssistRound = { index: s.roundList.length + 1, hardening: false, seconds: 0.1, changes: [{ name: s.tunables[0].name, from, to }],
+          rationale: "<b>再高一点</b>", outcome: "applied", rejectReason: "", decision: "kept",
+          evaluation: { total: 11, truthOk: 6, truthNg: 5, misses: 0, falseAlarms: last ? 0 : 2, errors: 0, meanMs: 1, maxMs: 2, meetsCriteria: last, wrongCaseIds: [] }, robustnessFailed: -1 };
+        s.roundList.push(round);
+        s.rounds = s.roundList.length;
+        s.kept++;
+        s.tunables[0].best = to;
+        if (last) this.finish(s, "criteria-met");
+      }
+    }
+    return this.copySession(s);
+  }
+  async cancelAssistSession(sessionId: string) {
+    const s = this.needSession(sessionId);
+    if (!s.running) throw new PlatformError("这个助手会话没有在运行", "assistant.not_running", 422);
+    s.cancelRequested = true;
+    return this.copySession(s);
+  }
+  async adoptAssistSession(sessionId: string) {
+    const s = this.needSession(sessionId);
+    if (s.status === "in-progress") throw new PlatformError("会话还在进行，不能采纳", "assistant.not_ended", 422);
+    if (s.status !== "ended") throw new PlatformError("这次会话已经处理过了", "assistant.already_decided", 422);
+    s.status = "adopted";
+    return this.copySession(s);
+  }
+  async abandonAssistSession(sessionId: string) {
+    const s = this.needSession(sessionId);
+    if (s.running) throw new PlatformError("这个助手会话还在运行。先取消，等它停下来再放弃", "assistant.still_running", 422);
+    if (s.status === "adopted" || s.status === "abandoned") throw new PlatformError("这次会话已经处理过了", "assistant.already_decided", 422);
+    s.status = "abandoned";
+    return this.copySession(s);
+  }
+  assistReportUrl(sessionId: string) {
+    return `/api/assist/sessions/${sessionId}/report`;
   }
 
   imageUrl(imageId: string) {
