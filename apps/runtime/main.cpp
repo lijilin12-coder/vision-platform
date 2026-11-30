@@ -37,6 +37,8 @@ constexpr const char* kUsage = R"(用法：vision-runtime [选项]
                          判 OK 的图像留多久，默认 72。复判过的图像会转成长期保留，不受它影响
   --allow-unaccepted     调试用：允许部署还没有验收的上线包（验收没通过的仍然不行）。不要在正式生产中使用
   --training-url <地址>  训练服务的地址（也可以用环境变量 VISION_TRAINING_URL）
+  --llm <配置文件>       给方案助手加一个大模型顾问，可以给多次（格式见 samples/assistant/llm.claude.json）。
+                         密钥只从配置里写的那个环境变量读。不给的话，助手只有“参数搜索”这一个顾问
   --web <目录>           界面的文件在哪里，默认 ./web/dist（编译界面：cd web && npm install && npm run build）。
                          目录存在的话，浏览器打开 http://127.0.0.1:8750/ 就是界面
 
@@ -55,6 +57,7 @@ int main(int argc, char** argv) {
     int port = 8750;
     bool allowUnaccepted = false;
     std::string keepImages, retentionHours;
+    std::vector<std::string> llmConfigs;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
         const bool hasValue = i + 1 < args.size();
@@ -73,6 +76,8 @@ int main(int argc, char** argv) {
             retentionHours = args[++i];
         } else if (arg == "--allow-unaccepted") {
             allowUnaccepted = true;
+        } else if (arg == "--llm" && hasValue) {
+            llmConfigs.push_back(args[++i]);
         } else if (arg == "--training-url" && hasValue) {
             trainingUrl = args[++i];
         } else if (arg == "--port" && hasValue) {
@@ -112,6 +117,12 @@ int main(int argc, char** argv) {
         log::warn("runtime", "调试选项 --allow-unaccepted：允许部署还没有验收的上线包。不要在正式生产中使用");
     }
     runtime::ApiServer server(platform);
+    for (const auto& file : llmConfigs) {
+        if (auto st = server.assistRunner().addLlmAdvisor(file); !st) {
+            std::cerr << st.error().message << "\n";
+            return 1;
+        }
+    }
     if (server.bind(host, port) < 0) {
         std::cerr << "无法监听 " << host << ":" << port << "（端口是不是被别的程序占用了？）\n";
         log::error("runtime", "无法监听", {{"host", host}, {"port", std::to_string(port)}});
