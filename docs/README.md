@@ -52,7 +52,7 @@
 | [ddd/16](ddd/16-release-bundle.md) | 上线包文件 |
 | [ddd/17](ddd/17-review.md) | 复判 |
 | [ddd/18](ddd/18-image-cache.md) | 短期图像缓存 |
-| [ddd/19](ddd/19-assistant-web.md) | 界面上的方案助手（第一版；§9 的决定还待确认） |
+| [ddd/19](ddd/19-assistant-web.md) | 界面上的方案助手 |
 
 **怎么用**（`dev/`）：[build](dev/build.md)、[operators](dev/operators.md)、[http-api](dev/http-api.md)、[web-demo](dev/web-demo.md)、[training-demo](dev/training-demo.md)、[how-to-add-operator](dev/how-to-add-operator.md)、[logging-and-crash-dumps](dev/logging-and-crash-dumps.md)
 
