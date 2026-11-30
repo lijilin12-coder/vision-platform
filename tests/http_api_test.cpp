@@ -751,7 +751,7 @@ protected:
     std::string prepare() {
         const auto imported = toReply(client->Post("/api/assist/workflows", kAssistWorkflow, "application/json"));
         EXPECT_EQ(imported.status, 201) << imported.raw;
-        const fs::path okDir = dir / "图像" / "ok", ngDir = dir / "图像" / "ng";
+        const fs::path okDir = dir / pathFromUtf8("图像") / "ok", ngDir = dir / pathFromUtf8("图像") / "ng";
         fs::create_directories(okDir);
         fs::create_directories(ngDir);
         for (int i = 0; i < 8; ++i) {
@@ -834,14 +834,15 @@ TEST_F(AssistApi, AlwaysOffersTheSearchAdvisorWhichSendsNothingOut) {
 // 大模型顾问：启动时配置；列出来的只有名字和主机名；密钥没设时标成不可用并说明原因
 TEST_F(AssistApi, LlmAdvisorIsConfiguredAtStartupAndNeverRevealsTheKey) {
     fs::create_directories(dir);
-    const fs::path config = dir / "llm.测试.json";
+    // 中文文件名要用 pathFromUtf8：Windows 上直接把 "…" 交给 path，会按系统的代码页而不是 UTF-8 去读
+    const fs::path config = dir / pathFromUtf8("llm.测试.json");
     {
         std::ofstream out(config, std::ios::binary);
         out << R"({"protocol": "openai", "baseUrl": "https://llm.example.com/v1", "model": "some-model", "apiKeyEnv": "VISION_TEST_KEY_THAT_IS_NOT_SET"})";
     }
     ASSERT_TRUE(server->assistRunner().addLlmAdvisor(pathToUtf8(config)).ok());
     EXPECT_FALSE(server->assistRunner().addLlmAdvisor(pathToUtf8(config)).ok());  // 同一个名字不能加两次
-    EXPECT_FALSE(server->assistRunner().addLlmAdvisor(pathToUtf8(dir / "没有这个文件.json")).ok());
+    EXPECT_FALSE(server->assistRunner().addLlmAdvisor(pathToUtf8(dir / pathFromUtf8("没有这个文件.json"))).ok());
 
     const auto list = get("/api/assist/advisors").body.at("advisors");
     ASSERT_EQ(list.size(), 2u);
