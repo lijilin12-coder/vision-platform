@@ -239,12 +239,21 @@ struct ApiServer::Impl {
 
     void routes();
     void assistRoutes();
-    // 一个助手会话的全部内容；summaryOnly 时只有列表里要的那几项
-    json assistSessionJson(const assistant::SessionView& v, bool summaryOnly = false) const;
-    void replyAssistSession(Response& res, const std::string& sessionId, int status = 200) {
+    // 一个助手会话的全部内容；summaryOnly 时只有列表里要的那几项。running：它是不是还在后台运行
+    json assistSessionJson(const assistant::SessionView& v, bool running, bool summaryOnly = false) const;
+    // 取一个会话连同“还在不在运行”。
+    // 顺序要紧：先问“还在不在运行”，再读会话的内容。反过来的话，读完内容之后会话刚好结束，
+    // 回复里就成了“已经不在运行”配一份还没写完的旧内容——界面看到不在运行就不再问了，会一直停在旧内容上。
+    Result<std::pair<assistant::SessionView, bool>> readAssistSession(const std::string& sessionId) {
+        const bool running = assist.isRunning(sessionId);
         auto view = platform.assist.getSession(sessionId);
-        if (!view) return replyError(res, view.error());
-        reply(res, status, assistSessionJson(view.value()));
+        if (!view) return view.error();
+        return std::make_pair(std::move(view).value(), running);
+    }
+    void replyAssistSession(Response& res, const std::string& sessionId, int status = 200) {
+        auto read = readAssistSession(sessionId);
+        if (!read) return replyError(res, read.error());
+        reply(res, status, assistSessionJson(read.value().first, read.value().second));
     }
     void operators(const Request&, Response&);
     void debugRun(const Request&, Response&);
@@ -815,7 +824,7 @@ json tunablesJson(const std::vector<assistant::TunableView>& tunables) {
 
 }  // namespace
 
-json ApiServer::Impl::assistSessionJson(const assistant::SessionView& v, bool summaryOnly) const {
+json ApiServer::Impl::assistSessionJson(const assistant::SessionView& v, bool running, bool summaryOnly) const {
     // status 是会话记录里写的；running 是“这个进程里有没有线程正在跑它”。
     // 服务在会话进行中被关掉再启动：status 还是 in-progress，running 是 false——界面显示成“已中断”
     json j = {{"sessionId", v.sessionId},
@@ -824,7 +833,7 @@ json ApiServer::Impl::assistSessionJson(const assistant::SessionView& v, bool su
               {"workflowName", v.workflowName},
               {"advisor", v.advisor},
               {"status", v.status},
-              {"running", assist.isRunning(v.sessionId)},
+              {"running", running},
               {"endReason", v.endReason},
               {"rounds", v.rounds},
               {"tuningMeetsCriteria", v.tuningMeetsCriteria},
@@ -906,14 +915,13 @@ void ApiServer::Impl::assistRoutes() {
     // ---- 会话 ----
     // 列表，新的在前（旧的会话记录里没有开始时间，排在最后）
     server.Get("/api/assist/sessions", [this](const Request&, Response& res) {
-        std::vector<assistant::SessionView> views;
+        std::vector<std::pair<assistant::SessionView, bool>> views;
         for (const auto& sessionId : platform.assist.listSessions()) {
-            if (auto v = platform.assist.getSession(sessionId)) views.push_back(std::move(v).value());
+            if (auto v = readAssistSession(sessionId)) views.push_back(std::move(v).value());
         }
-        std::stable_sort(views.begin(), views.end(),
-                         [](const assistant::SessionView& a, const assistant::SessionView& b) { return a.startedAtMs > b.startedAtMs; });
+        std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) { return a.first.startedAtMs > b.first.startedAtMs; });
         json list = json::array();
-        for (const auto& v : views) list.push_back(assistSessionJson(v, true));
+        for (const auto& v : views) list.push_back(assistSessionJson(v.first, v.second, true));
         reply(res, 200, {{"sessions", std::move(list)}});
     });
     // 开始一次会话。它在后台运行：这里等到会话真的开始了就回复，之后用 GET 看进度
@@ -942,7 +950,7 @@ void ApiServer::Impl::assistRoutes() {
         }
         auto started = assist.start(request, *advisorId);
         if (!started) return replyError(res, started.error());
-        reply(res, 201, assistSessionJson(started.value()));
+        replyAssistSession(res, started.value().sessionId, 201);
     });
     server.Get("/api/assist/sessions/" + id, [this](const Request& req, Response& res) { replyAssistSession(res, req.matches[1]); });
     // 请它停下。真正停下要等这一轮结束；之后照常做盲测、出报告

@@ -373,12 +373,17 @@ Status JsonAssistSessionRepository::save(const AssistSession& session) {
         {"robustness", robustnessJson(s.robustness)},
         {"robustnessRecorded", s.robustnessRecorded},
         {"report", s.report ? reportJson(*s.report) : json(nullptr)}};
+    std::lock_guard<std::mutex> lock(mutex_);
     return writeFileAtomically(fileOf(s.id), j.dump(2));
 }
 
 std::optional<AssistSession> JsonAssistSessionRepository::find(const SessionId& id) const try {
     if (!safeFileName(id)) return std::nullopt;
-    auto read = readJson(fileOf(id));
+    std::optional<json> read;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);  // 只在读文件的这一小段拿锁；读完文件就关上了
+        read = readJson(fileOf(id));
+    }
     if (!read) return std::nullopt;
     const json& j = *read;
     auto workflow = workflowFromJson(j.at("workflow"));

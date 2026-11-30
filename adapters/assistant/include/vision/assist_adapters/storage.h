@@ -4,6 +4,7 @@
 // 适配器可以依赖领域层：它实现的是领域层定义的仓储接口。
 
 #include <filesystem>
+#include <mutex>
 #include <string>
 
 #include "vision/assistant/domain/ports.h"
@@ -42,6 +43,9 @@ public:
 
 private:
     std::filesystem::path dir_;
+    // 助手在后台线程里每一轮存一次，同时别的线程在读它看进度（docs/ddd/19-assistant-web.md）。
+    // 存是“写临时文件再改名”；Windows 上文件被别人开着读的时候改名会失败，所以读和存不能同时进行。
+    mutable std::mutex mutex_;
 };
 
 }  // namespace vision::assist_adapters
