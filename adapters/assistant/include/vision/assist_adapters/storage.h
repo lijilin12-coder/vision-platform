@@ -20,6 +20,8 @@ public:
     explicit JsonWorkflowRepository(std::filesystem::path root);
     // 导入一个工作流文件（先检查，再存进数据目录），返回工作流 ID
     Result<std::string> importFile(const std::filesystem::path& file);
+    // 同上，内容直接给（界面上传的工作流走这里）。同一个 ID 再导入就是替换
+    Result<std::string> importText(const std::string& jsonText);
     std::optional<assistant::Workflow> find(const std::string& workflowId) const override;
     std::vector<std::string> list() const override;
 

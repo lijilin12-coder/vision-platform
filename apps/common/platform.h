@@ -63,6 +63,7 @@ struct Platform : LinePlatform {
     assist_adapters::AuthoringCandidateEditor candidateEditor;
     assist_adapters::EngineTrialRunner trialRunner;
     assist_adapters::ReleaseGoldenCases goldenCases;
+    assistant::AssistService assist;  // 用哪个顾问是每次运行时给的，所以服务本身可以共用
     EngineCaseRunner caseRunner;  // 验收检查用
 
     // 数据（BC-9）：样本、数据集。基准图集的用例通过 sampleRegistry 变成对样本的引用（规则 N1 靠它检查）
@@ -99,6 +100,7 @@ struct Platform : LinePlatform {
           candidateEditor(authoring),
           trialRunner(authoring, execution),
           goldenCases(goldenSets),
+          assist(workflows, assistSessions, candidateEditor, trialRunner, goldenCases, bus),
           caseRunner(execution),
           sampleRepository(dataDir),
           datasetRepository(dataDir),

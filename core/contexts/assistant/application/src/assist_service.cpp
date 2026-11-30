@@ -15,6 +15,11 @@ using Clock = std::chrono::steady_clock;
 
 double secondsSince(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
+// 现在是什么时候（1970 年以来的毫秒）。只用来给会话记一个开始时间，不参与任何规则
+std::int64_t wallClockMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 Result<DataSharing> parseSharing(const std::string& s) {
     if (s.empty() || s == "no-images") return DataSharing::NoImages;
     if (s == "thumbnails") return DataSharing::Thumbnails;
@@ -36,31 +41,106 @@ EvaluationData toData(const Evaluation& e) {
     return d;
 }
 
+RobustnessView toView(const RobustnessResult& r) {
+    return {r.kind, r.level, r.total, r.misses, r.falseAlarms, r.errors, r.meetsCriteria};
+}
+
+std::vector<RobustnessView> toViews(const std::vector<RobustnessResult>& results) {
+    std::vector<RobustnessView> views;
+    for (const auto& r : results) views.push_back(toView(r));
+    return views;
+}
+
+const char* outcomeName(RoundOutcome o) {
+    switch (o) {
+        case RoundOutcome::Pending: return "pending";
+        case RoundOutcome::Applied: return "applied";
+        case RoundOutcome::AdvisorFinished: return "finished";
+        case RoundOutcome::Abandoned: return "abandoned";
+        case RoundOutcome::RejectedByRules:
+        case RoundOutcome::RejectedByEditor: return "rejected";
+    }
+    return "?";
+}
+
+TunableView toView(const Tunable& t, double best) { return {t.name(), t.min, t.max, t.initial, best, t.hint}; }
+
 SessionView toView(const AssistSession& session) {
     const SessionState& s = session.state();
+    const Workflow& wf = session.workflow();
     SessionView v;
+    v.goal = s.brief.goal;
+    v.goldenSetId = s.brief.goldenSetId;
+    v.workflowId = wf.id();
+    v.workflowName = wf.name();
+    v.dataSharing = toString(s.brief.dataSharing);
+    v.maxRounds = s.budget.maxRounds;
+    v.maxSeconds = s.budget.maxSeconds;
+    v.maxHardeningRounds = s.budget.hardeningRounds;
+    v.startedAtMs = s.startedAtMs;
+    v.phase = s.status == SessionStatus::InProgress ? (session.hardening() ? "hardening" : "tuning")
+              : s.report                            ? "done"
+                                                    : "finishing";
+    for (const auto& t : wf.tunables()) {
+        const auto best = s.bestValues.find(t.name());
+        v.tunables.push_back(toView(t, best == s.bestValues.end() ? t.initial : best->second));
+    }
     v.sessionId = s.id;
     v.candidateRecipeId = s.candidateRecipeId;
     v.status = toString(s.status);
     v.endReason = toString(s.endReason);
     v.advisor = s.advisor;
     v.rounds = static_cast<int>(s.rounds.size());
+    // 每一轮开始时候选方案都停在“目前最好”的状态（没变好的会回退），所以只有保留下来的修改会改变“改之前的值”
+    std::map<std::string, double> values = s.initialValues;
     for (const auto& r : s.rounds) {
         v.roundSeconds.push_back(r.seconds);
         if (r.decision == RoundDecision::Kept) ++v.kept;
         if (r.decision == RoundDecision::RolledBack) ++v.rolledBack;
         if (r.outcome == RoundOutcome::RejectedByRules || r.outcome == RoundOutcome::RejectedByEditor) ++v.rejected;
+
+        RoundView rv;
+        rv.index = r.index;
+        rv.hardening = r.hardening;
+        rv.seconds = r.seconds;
+        for (const auto& c : r.proposal.changes) {
+            const std::string name = c.nodeKey + "." + c.param;
+            const auto before = values.find(name);
+            rv.changes.push_back({name, before == values.end() ? 0.0 : before->second, c.value});
+        }
+        rv.rationale = r.proposal.rationale;
+        rv.outcome = outcomeName(r.outcome);
+        rv.rejectReason = r.rejectReason;
+        rv.decision = r.decision == RoundDecision::Kept ? "kept" : r.decision == RoundDecision::RolledBack ? "rolled-back" : "none";
+        if (r.evaluation) rv.evaluation = toData(*r.evaluation);
+        if (!r.robustness.empty()) {
+            rv.robustnessFailed = 0;
+            for (const auto& p : r.robustness) rv.robustnessFailed += p.meetsCriteria ? 0 : 1;
+        }
+        if (r.decision == RoundDecision::Kept) {
+            for (const auto& c : rv.changes) values[c.name] = c.to;
+        }
+        v.roundList.push_back(std::move(rv));
     }
     v.hardeningRounds = s.hardeningRounds;
-    if (s.best) v.tuningMeetsCriteria = s.best->meetsCriteria;
-    if (s.blind) v.blindMeetsCriteria = s.blind->meetsCriteria;
+    if (s.baseline) v.baseline = toData(*s.baseline);
+    if (s.best) {
+        v.tuning = toData(*s.best);
+        v.tuningMeetsCriteria = s.best->meetsCriteria;
+    }
+    if (s.blind) {
+        v.blind = toData(*s.blind);
+        v.blindMeetsCriteria = s.blind->meetsCriteria;
+    }
+    v.robustness = toViews(s.bestRobustness ? *s.bestRobustness : s.robustness);
+    v.robustnessWhenFirstMet = toViews(s.robustnessWhenFirstMet);
+    v.valuesWhenFirstMet = s.valuesWhenFirstMet;
     v.finalValues = s.bestValues;
     if (s.report) {
-        v.seconds = s.report->seconds;
         v.overfitSuspected = s.report->overfitSuspected;
         v.notes = s.report->notes;
     }
-    v.reportMarkdown = renderReport(s, session.workflow());
+    v.reportMarkdown = renderReport(s, wf);
     return v;
 }
 
@@ -204,12 +284,11 @@ Status installTemplates(const Workflow& wf, const InspectionBrief& brief, Lab& l
 
 }  // namespace
 
-AssistService::AssistService(WorkflowRepository& workflows, AssistSessionRepository& sessions, RecipeAdvisor& advisor,
-                             CandidateEditor& editor, TrialRunner& runner, GoldenCases& golden, EventPublisher& events)
-    : workflows_(workflows), sessions_(sessions), advisor_(advisor), editor_(editor), runner_(runner), golden_(golden),
-      events_(events) {}
+AssistService::AssistService(WorkflowRepository& workflows, AssistSessionRepository& sessions, CandidateEditor& editor,
+                             TrialRunner& runner, GoldenCases& golden, EventPublisher& events)
+    : workflows_(workflows), sessions_(sessions), editor_(editor), runner_(runner), golden_(golden), events_(events) {}
 
-Result<SessionView> AssistService::run(const AssistRequest& request) {
+Result<SessionView> AssistService::run(const AssistRequest& request, RecipeAdvisor& advisor, RunMonitor* monitor) {
     using R = Result<SessionView>;
     const auto started = Clock::now();
 
@@ -241,7 +320,7 @@ Result<SessionView> AssistService::run(const AssistRequest& request) {
 
     auto created = AssistSession::start(newUuid(), brief,
                                         Budget{request.maxRounds, request.maxSeconds, request.hardeningRounds}, *workflow,
-                                        advisor_.name(), allCaseIds, lab.recipeId);
+                                        advisor.name(), allCaseIds, lab.recipeId, wallClockMs());
     if (!created) return created.error();
     AssistSession session = std::move(created).value();
     // 会话开始时聚合已经确认：每个模板槽都有模板，并且都取自调参集（A12）。现在才真的去框
@@ -252,7 +331,13 @@ Result<SessionView> AssistService::run(const AssistRequest& request) {
         return Status::success();
     };
     const std::vector<std::string> tuning = session.state().tuningCaseIds;
+    // 先存一次，再把会话 ID 交出去：从这一刻起，别的线程可以用 getSession 看进度
+    if (auto st = save(); !st) return st.error();
+    if (monitor != nullptr) monitor->sessionStarted(session.state().id);
 
+    // 从这里开始的步骤如果做不下去（图像读不出来、仓储写不进去……），不能把会话留在“进行中”：
+    // 没有人会再来推进它。所以包成一个函数，失败了就把会话记为“出错结束”。
+    const auto work = [&]() -> Status {
     // ---- 初始评估 ----
     std::vector<CaseObservation> bestObservations;
     auto baseline = lab.evaluate(tuning, std::nullopt, &bestObservations);
@@ -270,9 +355,14 @@ Result<SessionView> AssistService::run(const AssistRequest& request) {
     // ---- 迭代：循环由这里驱动，顾问每一轮只被问一次（D7-2）----
     while (session.status() == SessionStatus::InProgress) {
         const auto roundStarted = Clock::now();
+        // 取消只在两轮之间生效：一轮做到一半不打断
+        if (monitor != nullptr && monitor->cancelRequested()) {
+            (void)session.end(EndReason::Cancelled);
+            break;
+        }
         if (!session.beginRound(secondsSince(started))) break;  // 预算用尽，会话已经结束（A6）
 
-        auto proposal = advisor_.propose(session.advisorView(bestObservations, bestProbeObservations));
+        auto proposal = advisor.propose(session.advisorView(bestObservations, bestProbeObservations));
         if (!proposal) {
             (void)session.end(EndReason::Failed);  // 顾问出错（例如网络不通）：交出目前最好的候选方案
             break;
@@ -321,6 +411,9 @@ Result<SessionView> AssistService::run(const AssistRequest& request) {
         if (auto st = save(); !st) return st.error();
     }
 
+    // 循环结束了，存一次：看进度的人这时看到的是“正在做盲测和报告”
+    if (auto st = save(); !st) return st.error();
+
     // ---- 结束之后：盲测（只一次，A7）、稳健性检查、报告 ----
     if (!session.state().brief.blindCaseIds.empty()) {
         auto blind = lab.evaluate(session.state().brief.blindCaseIds, std::nullopt, nullptr);
@@ -334,7 +427,14 @@ Result<SessionView> AssistService::run(const AssistRequest& request) {
         if (auto st = session.recordRobustness(std::move(probed).value()); !st) return st.error();
     }
     if (auto st = session.generateReport(secondsSince(started)); !st) return st.error();
-    if (auto st = save(); !st) return st.error();
+    return save();
+    };  // work
+
+    if (auto st = work(); !st) {
+        if (session.status() == SessionStatus::InProgress) (void)session.end(EndReason::Failed);
+        (void)save();
+        return st.error();
+    }
     return toView(session);
 }
 
@@ -363,5 +463,23 @@ Result<SessionView> AssistService::getSession(const std::string& sessionId) cons
 }
 
 std::vector<std::string> AssistService::listSessions() const { return sessions_.list(); }
+
+std::vector<WorkflowView> AssistService::listWorkflows() const {
+    std::vector<WorkflowView> views;
+    for (const auto& id : workflows_.list()) {
+        const auto wf = workflows_.find(id);
+        if (!wf) continue;  // 文件坏了的不列出来
+        WorkflowView v;
+        v.id = wf->id();
+        v.version = wf->version();
+        v.name = wf->name();
+        v.description = wf->description();
+        for (const auto& n : wf->nodes()) v.nodes.push_back({n.key, n.operatorId});
+        for (const auto& t : wf->tunables()) v.tunables.push_back(toView(t, t.initial));
+        for (const auto& slot : wf->templateSlots()) v.templateSlots.push_back({slot.name, slot.source, slot.hint});
+        views.push_back(std::move(v));
+    }
+    return views;
+}
 
 }  // namespace vision::assistant

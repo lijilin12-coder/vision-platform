@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -200,6 +201,7 @@ struct SessionState {
     Budget budget;
     std::string advisor;                    // 用的是哪个顾问实现（只作记录）
     std::string candidateRecipeId;          // 候选方案：助手修改的是它，不是用户自己的草稿（A1）
+    std::int64_t startedAtMs = 0;           // 什么时候开始的（1970 年以来的毫秒，UTC）。只作记录；旧的会话记录里没有，是 0
     std::vector<std::string> tuningCaseIds;
     std::map<std::string, double> initialValues, currentValues, bestValues;  // “节点.参数” → 值
     std::optional<Evaluation> baseline, best;
@@ -238,7 +240,7 @@ public:
     // allCaseIds：基准图集的全部用例。盲测集必须是它的子集，并且调参集不能为空。
     static Result<AssistSession> start(SessionId id, InspectionBrief brief, Budget budget, Workflow workflow,
                                        std::string advisor, const std::vector<std::string>& allCaseIds,
-                                       std::string candidateRecipeId);
+                                       std::string candidateRecipeId, std::int64_t startedAtMs = 0);
     static AssistSession restore(SessionState state, Workflow workflow);
 
     // 这次评估之后要不要接着做稳健性检查：调参集达标，并且工作流声明了稳健性检查、加固预算不为 0。

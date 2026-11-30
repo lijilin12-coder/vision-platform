@@ -92,7 +92,7 @@ bool moreRobust(const std::vector<RobustnessResult>& a, const std::vector<Robust
 
 Result<AssistSession> AssistSession::start(SessionId id, InspectionBrief brief, Budget budget, Workflow workflow,
                                            std::string advisor, const std::vector<std::string>& allCaseIds,
-                                           std::string candidateRecipeId) {
+                                           std::string candidateRecipeId, std::int64_t startedAtMs) {
     using R = Result<AssistSession>;
     if (id.empty()) return R::failure("assistant.empty_id", "会话 ID 不能为空");
     if (candidateRecipeId.empty()) return R::failure("assistant.no_candidate", "没有候选方案");
@@ -138,6 +138,7 @@ Result<AssistSession> AssistSession::start(SessionId id, InspectionBrief brief, 
     s.budget = budget;
     s.advisor = std::move(advisor);
     s.candidateRecipeId = std::move(candidateRecipeId);
+    s.startedAtMs = startedAtMs;
     for (const auto& c : allCaseIds) {
         if (blind.count(c) == 0) s.tuningCaseIds.push_back(c);
     }
