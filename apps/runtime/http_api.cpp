@@ -222,10 +222,11 @@ std::optional<double> numberField(const json& body, const char* name, Response& 
 }  // namespace
 
 struct ApiServer::Impl {
-    explicit Impl(platform::Platform& p) : platform(p), runner(p) {}
+    explicit Impl(platform::Platform& p) : platform(p), runner(p), assist(p) {}
 
     platform::Platform& platform;
     platform::StationRunner runner;  // 让工位持续运行（界面上的“开始 / 停止”）
+    platform::AssistRunner assist;   // 让方案助手在后台运行
     httplib::Server server;
 
     // 调试运行的结果：只是给界面看的临时东西，不是领域里的概念，所以放在这里的内存里，不进仓储
@@ -237,6 +238,23 @@ struct ApiServer::Impl {
     std::deque<DebugRun> runs;
 
     void routes();
+    void assistRoutes();
+    // 一个助手会话的全部内容；summaryOnly 时只有列表里要的那几项。running：它是不是还在后台运行
+    json assistSessionJson(const assistant::SessionView& v, bool running, bool summaryOnly = false) const;
+    // 取一个会话连同“还在不在运行”。
+    // 顺序要紧：先问“还在不在运行”，再读会话的内容。反过来的话，读完内容之后会话刚好结束，
+    // 回复里就成了“已经不在运行”配一份还没写完的旧内容——界面看到不在运行就不再问了，会一直停在旧内容上。
+    Result<std::pair<assistant::SessionView, bool>> readAssistSession(const std::string& sessionId) {
+        const bool running = assist.isRunning(sessionId);
+        auto view = platform.assist.getSession(sessionId);
+        if (!view) return view.error();
+        return std::make_pair(std::move(view).value(), running);
+    }
+    void replyAssistSession(Response& res, const std::string& sessionId, int status = 200) {
+        auto read = readAssistSession(sessionId);
+        if (!read) return replyError(res, read.error());
+        reply(res, status, assistSessionJson(read.value().first, read.value().second));
+    }
     void operators(const Request&, Response&);
     void debugRun(const Request&, Response&);
     void debugOutput(const Request&, Response&);
@@ -351,10 +369,17 @@ void ApiServer::Impl::routes() {
     server.Get("/api/operators", [this](const Request& q, Response& s) { operators(q, s); });
 
     // ---- 方案 ----
+    // candidateOf：这个方案是某个还没被采纳的助手会话的候选方案时，是那个会话的 ID；否则是 null。
+    // 界面的“打开方案”里不列候选方案：采纳之后它才是用户自己的草稿
     server.Get("/api/recipes", [this, &a](const Request&, Response& res) {
+        const auto candidates = platform::unadoptedCandidates(platform);
         json list = json::array();
         for (const auto& recipeId : a.listRecipes()) {
-            if (auto draft = a.getDraft(recipeId)) list.push_back({{"id", recipeId}, {"name", draft.value().name}});
+            const auto candidate = candidates.find(recipeId);
+            if (auto draft = a.getDraft(recipeId)) {
+                list.push_back({{"id", recipeId}, {"name", draft.value().name},
+                                {"candidateOf", candidate == candidates.end() ? json(nullptr) : json(candidate->second)}});
+            }
         }
         reply(res, 200, {{"recipes", std::move(list)}});
     });
@@ -753,6 +778,8 @@ void ApiServer::Impl::routes() {
         }
         reply(res, res.status == 200 ? 404 : res.status, {{"code", "api.no_such_endpoint"}, {"message", "没有这个接口"}});
     });
+    assistRoutes();
+
     // 处理请求时抛出了异常：服务不能因此停掉。记下日志，回复 500
     server.set_exception_handler([](const Request& req, Response& res, std::exception_ptr ep) {
         std::string what = "未知的异常";
@@ -764,6 +791,193 @@ void ApiServer::Impl::routes() {
         }
         log::error("http", "处理请求时出错", {{"path", req.path}, {"what", what}});
         reply(res, 500, {{"code", "api.internal"}, {"message", "服务内部出错，详情见日志"}});
+    });
+}
+
+// ---------- 方案助手（docs/ddd/19-assistant-web.md §4.4）----------
+
+namespace {
+
+json evaluationJson(const std::optional<assistant::EvaluationData>& e) {
+    if (!e) return nullptr;
+    return {{"total", e->truthOk + e->truthNg}, {"truthOk", e->truthOk}, {"truthNg", e->truthNg}, {"misses", e->misses},
+            {"falseAlarms", e->falseAlarms}, {"errors", e->errors}, {"meanMs", e->meanMs}, {"maxMs", e->maxMs},
+            {"meetsCriteria", e->meetsCriteria}, {"wrongCaseIds", e->wrongCaseIds}};
+}
+
+json robustnessJson(const std::vector<assistant::RobustnessView>& results) {
+    json list = json::array();
+    for (const auto& r : results) {
+        list.push_back({{"kind", r.kind}, {"level", r.level}, {"total", r.total}, {"misses", r.misses},
+                        {"falseAlarms", r.falseAlarms}, {"errors", r.errors}, {"meetsCriteria", r.meetsCriteria}});
+    }
+    return list;
+}
+
+json tunablesJson(const std::vector<assistant::TunableView>& tunables) {
+    json list = json::array();
+    for (const auto& t : tunables) {
+        list.push_back({{"name", t.name}, {"min", t.min}, {"max", t.max}, {"initial", t.initial}, {"best", t.best}, {"hint", t.hint}});
+    }
+    return list;
+}
+
+}  // namespace
+
+json ApiServer::Impl::assistSessionJson(const assistant::SessionView& v, bool running, bool summaryOnly) const {
+    // status 是会话记录里写的；running 是“这个进程里有没有线程正在跑它”。
+    // 服务在会话进行中被关掉再启动：status 还是 in-progress，running 是 false——界面显示成“已中断”
+    json j = {{"sessionId", v.sessionId},
+              {"goal", v.goal},
+              {"workflowId", v.workflowId},
+              {"workflowName", v.workflowName},
+              {"advisor", v.advisor},
+              {"status", v.status},
+              {"running", running},
+              {"endReason", v.endReason},
+              {"rounds", v.rounds},
+              {"tuningMeetsCriteria", v.tuningMeetsCriteria},
+              {"startedAtMs", v.startedAtMs}};
+    if (summaryOnly) return j;
+
+    json rounds = json::array();
+    for (const auto& r : v.roundList) {
+        json changes = json::array();
+        for (const auto& c : r.changes) changes.push_back({{"name", c.name}, {"from", c.from}, {"to", c.to}});
+        rounds.push_back({{"index", r.index}, {"hardening", r.hardening}, {"seconds", r.seconds}, {"changes", std::move(changes)},
+                          {"rationale", r.rationale}, {"outcome", r.outcome}, {"rejectReason", r.rejectReason},
+                          {"decision", r.decision}, {"evaluation", evaluationJson(r.evaluation)},
+                          {"robustnessFailed", r.robustnessFailed}});
+    }
+    j["cancelRequested"] = assist.cancelRequested(v.sessionId);
+    j["failure"] = assist.failureOf(v.sessionId);
+    j["candidateRecipeId"] = v.candidateRecipeId;
+    j["goldenSetId"] = v.goldenSetId;
+    j["dataSharing"] = v.dataSharing;
+    j["phase"] = v.phase;
+    j["maxRounds"] = v.maxRounds;
+    j["maxSeconds"] = v.maxSeconds;
+    j["maxHardeningRounds"] = v.maxHardeningRounds;
+    j["hardeningRounds"] = v.hardeningRounds;
+    j["seconds"] = v.seconds;
+    j["kept"] = v.kept;
+    j["rolledBack"] = v.rolledBack;
+    j["rejected"] = v.rejected;
+    j["tunables"] = tunablesJson(v.tunables);
+    j["roundList"] = std::move(rounds);
+    j["baseline"] = evaluationJson(v.baseline);
+    j["tuning"] = evaluationJson(v.tuning);
+    j["blind"] = evaluationJson(v.blind);
+    j["overfitSuspected"] = v.overfitSuspected;
+    j["robustness"] = robustnessJson(v.robustness);
+    j["robustnessWhenFirstMet"] = robustnessJson(v.robustnessWhenFirstMet);
+    j["valuesWhenFirstMet"] = v.valuesWhenFirstMet;
+    j["notes"] = v.notes;
+    return j;
+}
+
+void ApiServer::Impl::assistRoutes() {
+    const std::string id = "([^/]+)";
+
+    // ---- 工作流 ----
+    const auto workflowJson = [](const assistant::WorkflowView& w) {
+        json nodes = json::array(), slots = json::array();
+        for (const auto& n : w.nodes) nodes.push_back({{"key", n.key}, {"operatorId", n.operatorId}});
+        for (const auto& s : w.templateSlots) slots.push_back({{"name", s.name}, {"from", s.source}, {"hint", s.hint}});
+        return json{{"id", w.id}, {"version", w.version}, {"name", w.name}, {"description", w.description},
+                    {"nodes", std::move(nodes)}, {"tunables", tunablesJson(w.tunables)}, {"templateSlots", std::move(slots)}};
+    };
+    server.Get("/api/assist/workflows", [this, workflowJson](const Request&, Response& res) {
+        json list = json::array();
+        for (const auto& w : platform.assist.listWorkflows()) list.push_back(workflowJson(w));
+        reply(res, 200, {{"workflows", std::move(list)}});
+    });
+    // 导入一个工作流：请求体就是工作流的 JSON（格式见 samples/workflows/）。同一个 ID 再导入就是替换
+    server.Post("/api/assist/workflows", [this, workflowJson](const Request& req, Response& res) {
+        auto imported = platform.workflows.importText(req.body);
+        if (!imported) return replyError(res, imported.error());
+        for (const auto& w : platform.assist.listWorkflows()) {
+            if (w.id == imported.value()) return reply(res, 201, workflowJson(w));
+        }
+        replyError(res, Error{"assistant.workflow_not_found", "找不到工作流 " + imported.value()});
+    });
+
+    // ---- 顾问 ----
+    server.Get("/api/assist/advisors", [this](const Request&, Response& res) {
+        json list = json::array();
+        for (const auto& o : assist.advisors()) {
+            list.push_back({{"id", o.id}, {"name", o.name}, {"external", o.external}, {"endpoint", o.endpoint},
+                            {"available", o.available}, {"unavailableReason", o.unavailableReason}});
+        }
+        reply(res, 200, {{"advisors", std::move(list)}});
+    });
+
+    // ---- 会话 ----
+    // 列表，新的在前（旧的会话记录里没有开始时间，排在最后）
+    server.Get("/api/assist/sessions", [this](const Request&, Response& res) {
+        std::vector<std::pair<assistant::SessionView, bool>> views;
+        for (const auto& sessionId : platform.assist.listSessions()) {
+            if (auto v = readAssistSession(sessionId)) views.push_back(std::move(v).value());
+        }
+        std::stable_sort(views.begin(), views.end(), [](const auto& a, const auto& b) { return a.first.startedAtMs > b.first.startedAtMs; });
+        json list = json::array();
+        for (const auto& v : views) list.push_back(assistSessionJson(v.first, v.second, true));
+        reply(res, 200, {{"sessions", std::move(list)}});
+    });
+    // 开始一次会话。它在后台运行：这里等到会话真的开始了就回复，之后用 GET 看进度
+    server.Post("/api/assist/sessions", [this](const Request& req, Response& res) {
+        const auto body = bodyObject(req, res);
+        if (!body) return;
+        const auto goldenSetId = textField(*body, "goldenSetId", res);
+        if (!goldenSetId) return;
+        const auto workflowId = textField(*body, "workflowId", res);
+        if (!workflowId) return;
+        const auto advisorId = textField(*body, "advisorId", res);
+        if (!advisorId) return;
+        assistant::AssistRequest request;
+        request.goldenSetId = *goldenSetId;
+        request.workflowId = *workflowId;
+        try {
+            request.goal = body->value("goal", std::string());
+            request.dataSharing = body->value("dataSharing", request.dataSharing);
+            request.maxRounds = body->value("maxRounds", request.maxRounds);
+            request.maxSeconds = body->value("maxSeconds", request.maxSeconds);
+            request.hardeningRounds = body->value("hardeningRounds", request.hardeningRounds);
+            request.blindFraction = body->value("blindFraction", request.blindFraction);
+            request.seed = body->value("seed", request.seed);
+        } catch (const std::exception&) {
+            return replyBadRequest(res, "goal、dataSharing 必须是文字；maxRounds、maxSeconds、hardeningRounds、blindFraction、seed 必须是数字");
+        }
+        auto started = assist.start(request, *advisorId);
+        if (!started) return replyError(res, started.error());
+        replyAssistSession(res, started.value().sessionId, 201);
+    });
+    server.Get("/api/assist/sessions/" + id, [this](const Request& req, Response& res) { replyAssistSession(res, req.matches[1]); });
+    // 请它停下。真正停下要等这一轮结束；之后照常做盲测、出报告
+    server.Post("/api/assist/sessions/" + id + "/cancel", [this](const Request& req, Response& res) {
+        const std::string sessionId = req.matches[1];
+        if (auto known = platform.assist.getSession(sessionId); !known) return replyError(res, known.error());
+        if (auto st = assist.cancel(sessionId); !st) return replyError(res, st.error());
+        replyAssistSession(res, sessionId);
+    });
+    // 采纳（A8：只有人可以采纳——这个接口只应该在人点了按钮之后调用）
+    server.Post("/api/assist/sessions/" + id + "/adopt", [this](const Request& req, Response& res) {
+        const std::string sessionId = req.matches[1];
+        if (auto st = platform.assist.adopt(sessionId); !st) return replyError(res, st.error());
+        replyAssistSession(res, sessionId);
+    });
+    server.Post("/api/assist/sessions/" + id + "/abandon", [this](const Request& req, Response& res) {
+        const std::string sessionId = req.matches[1];
+        if (auto st = assist.abandon(sessionId); !st) return replyError(res, st.error());
+        replyAssistSession(res, sessionId);
+    });
+    // 完整的报告（Markdown），和命令行 assist show 看到的一样
+    server.Get("/api/assist/sessions/" + id + "/report", [this](const Request& req, Response& res) {
+        auto view = platform.assist.getSession(req.matches[1]);
+        if (!view) return replyError(res, view.error());
+        res.status = 200;
+        res.set_header("Content-Disposition", "attachment; filename=\"assist-report.md\"");
+        res.set_content(view.value().reportMarkdown, "text/markdown; charset=utf-8");
     });
 }
 
@@ -782,5 +996,6 @@ bool ApiServer::serveWebFiles(const std::string& directory) {
     return impl_->server.set_mount_point("/", directory);
 }
 void ApiServer::stop() { impl_->server.stop(); }
+platform::AssistRunner& ApiServer::assistRunner() { return impl_->assist; }
 
 }  // namespace vision::runtime

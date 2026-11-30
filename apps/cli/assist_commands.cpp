@@ -285,8 +285,7 @@ int cmdAssistRun(App& app, const std::vector<std::string>& args) {
     auto request = parseBrief(briefText.value());
     if (!request) return fail(request.error());
 
-    // 选一个顾问。它们都是 RecipeAdvisor 的实现，助手的其余部分不知道也不关心用的是哪一个；
-    // 大模型顾问（POC-12）会是这里的第三个分支。
+    // 选一个顾问。它们都是 RecipeAdvisor 的实现，助手的其余部分不知道也不关心用的是哪一个。
     std::unique_ptr<assistant::RecipeAdvisor> advisor;
     llm::CurlCommandHttpClient http;
     llm::LlmAdvisor* llmAdvisor = nullptr;
@@ -312,9 +311,7 @@ int cmdAssistRun(App& app, const std::vector<std::string>& args) {
         advisor = std::make_unique<assist_adapters::ScriptedAdvisor>(std::move(scripted).value());
     }
 
-    assistant::AssistService service(app.workflows, app.assistSessions, *advisor, app.candidateEditor, app.trialRunner,
-                                     app.goldenCases, app.bus);
-    auto view = service.run(request.value());
+    auto view = app.assist.run(request.value(), *advisor);
     if (!view) return fail(view.error());
 
     std::cout << view.value().reportMarkdown << "\n";
@@ -347,11 +344,6 @@ int cmdAssistRun(App& app, const std::vector<std::string>& args) {
     }
     std::cout << "\n候选方案还没有生效。看过报告之后，用 assist adopt 或 assist abandon 做决定。\n";
     return 0;
-}
-
-assistant::AssistService decisionService(App& app, assistant::RecipeAdvisor& nobody) {
-    return assistant::AssistService(app.workflows, app.assistSessions, nobody, app.candidateEditor, app.trialRunner,
-                                    app.goldenCases, app.bus);
 }
 
 }  // namespace
@@ -425,8 +417,7 @@ int runAssistCommand(App& app, const std::vector<std::string>& args) {
     if (sub == "run") return cmdAssistRun(app, args);
 
     // 下面几个命令不需要顾问：查看，以及由人做出的决定
-    assist_adapters::ScriptedAdvisor nobody("none", {});
-    auto service = decisionService(app, nobody);
+    auto& service = app.assist;
     if (sub == "list") {
         for (const auto& id : service.listSessions()) std::cout << id << "\n";
         return 0;

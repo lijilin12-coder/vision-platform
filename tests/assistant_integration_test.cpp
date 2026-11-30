@@ -134,8 +134,8 @@ protected:
     }
 
     Result<SessionView> run(ScriptedAdvisor& advisor, const AssistRequest& request) {
-        AssistService service(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
-        return service.run(request);
+        AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+        return service.run(request, advisor);
     }
 
     // 候选方案草稿里某个算子的某个参数现在的值
@@ -336,8 +336,8 @@ TEST_F(AssistantIntegration, AdvisorFailureEndsSessionGracefully) {
     private:
         int calls_ = 0;
     } advisor;
-    AssistService service(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
-    auto result = service.run(makeRequest(1.0));
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    auto result = service.run(makeRequest(1.0), advisor);
     ASSERT_TRUE(result.ok()) << result.error().message;
     EXPECT_EQ(result.value().endReason, "failed");
     EXPECT_EQ(result.value().kept, 1);
@@ -347,8 +347,8 @@ TEST_F(AssistantIntegration, AdvisorFailureEndsSessionGracefully) {
 // A8：只有人可以采纳，而且采纳不等于发布
 TEST_F(AssistantIntegration, AdoptionIsAHumanDecisionAndDoesNotPublish) {
     ScriptedAdvisor advisor("scripted:test", goodScript());
-    AssistService service(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
-    auto result = service.run(makeRequest(1.0));
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    auto result = service.run(makeRequest(1.0), advisor);
     ASSERT_TRUE(result.ok()) << result.error().message;
     const std::string id = result.value().sessionId;
 
@@ -383,7 +383,7 @@ TEST_F(AssistantIntegration, SessionRecordSurvivesSaveAndLoad) {
     EXPECT_TRUE(s.report->overfitSuspected);
     EXPECT_EQ(stored->workflow().tunables().size(), 3u);
 
-    AssistService service(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
     EXPECT_EQ(service.getSession(result.value().sessionId).value().reportMarkdown, result.value().reportMarkdown);
     EXPECT_EQ(service.listSessions().size(), 1u);
 
@@ -427,10 +427,10 @@ TEST_F(AssistantIntegration, RejectsUnknownWorkflowOrGoldenSet) {
 // 从同样很差的初始参数出发，搜索顾问自己把候选方案调到达标
 TEST_F(AssistantIntegration, SearchAdvisorFindsParametersByItself) {
     assist_adapters::SearchAdvisor advisor;
-    AssistService service(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
     auto request = makeRequest(1.0);
     request.maxRounds = 40;
-    auto result = service.run(request);
+    auto result = service.run(request, advisor);
     ASSERT_TRUE(result.ok()) << result.error().message;
     const SessionView& v = result.value();
 
@@ -581,8 +581,8 @@ TEST_F(AssistantIntegration, LlmAdvisor_BadRepliesDoNotBreakTheLoop) {
                                                               {"node": "blobs", "param": "minArea", "value": 30}]})",
     });
     llm::LlmAdvisor advisor = fakeLlmAdvisor(service);
-    AssistService assist(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
-    auto result = assist.run(makeRequest(1.0));
+    AssistService assist(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    auto result = assist.run(makeRequest(1.0), advisor);
     ASSERT_TRUE(result.ok()) << result.error().message;
     EXPECT_EQ(result.value().endReason, "criteria-met");
     EXPECT_EQ(result.value().rounds, 5);
@@ -597,8 +597,8 @@ TEST_F(AssistantIntegration, LlmAdvisor_BadRepliesDoNotBreakTheLoop) {
 TEST_F(AssistantIntegration, LlmAdvisor_ServiceOutageEndsSessionAndKeepsTheRecord) {
     ScriptedLlmService service({R"({"rationale": "先提高阈值", "changes": [{"node": "bin", "param": "value", "value": 195}]})"});
     llm::LlmAdvisor advisor = fakeLlmAdvisor(service);
-    AssistService assist(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
-    auto result = assist.run(makeRequest(1.0));
+    AssistService assist(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    auto result = assist.run(makeRequest(1.0), advisor);
     ASSERT_TRUE(result.ok()) << result.error().message;
     EXPECT_EQ(result.value().endReason, "failed");
     EXPECT_EQ(result.value().kept, 1);
@@ -624,8 +624,8 @@ TEST_F(AssistantIntegration, LlmAdvisor_NothingForbiddenLeavesTheMachine) {
         ++imagesLoaded;
         return llm::ChatImage{"image/jpeg", "QUJD", ""};
     });
-    AssistService assist(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
-    auto result = assist.run(makeRequest(0.6));  // 默认 dataSharing = no-images
+    AssistService assist(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    auto result = assist.run(makeRequest(0.6), advisor);  // 默认 dataSharing = no-images
     ASSERT_TRUE(result.ok()) << result.error().message;
     ASSERT_EQ(service.bodies.size(), 3u);
     for (const auto& body : service.bodies) {
@@ -649,10 +649,10 @@ TEST_F(AssistantIntegration, LlmAdvisor_ThumbnailPolicySendsOnlyTuningImages) {
         loaded.emplace_back(ref, maxSide);
         return llm::ChatImage{"image/jpeg", "QUJD", ""};
     });
-    AssistService assist(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
+    AssistService assist(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
     auto request = makeRequest(1.0);
     request.dataSharing = "thumbnails";
-    ASSERT_TRUE(assist.run(request).ok());
+    ASSERT_TRUE(assist.run(request, advisor).ok());
     ASSERT_FALSE(loaded.empty());
     EXPECT_LE(loaded.size(), 6u);  // 一轮最多附 6 幅
     for (const auto& [ref, maxSide] : loaded) {
@@ -708,11 +708,11 @@ TEST_F(AssistantIntegration, Hardening_KeepsTheMoreRobustCandidateAfterCriteriaM
 // 搜索顾问不知道什么是“加固”，但只要它继续试，助手就会留下更稳的那个
 TEST_F(AssistantIntegration, Hardening_SearchAdvisorEndsUpMoreRobust) {
     assist_adapters::SearchAdvisor advisor;
-    AssistService service(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
     auto request = makeRequest(1.0);
     request.maxRounds = 40;
     request.hardeningRounds = 12;
-    auto result = service.run(request);
+    auto result = service.run(request, advisor);
     ASSERT_TRUE(result.ok()) << result.error().message;
     EXPECT_TRUE(result.value().tuningMeetsCriteria);
     ASSERT_TRUE(result.value().blindMeetsCriteria.has_value());
@@ -733,10 +733,10 @@ TEST_F(AssistantIntegration, Hardening_LlmAdvisorIsToldThePhaseAndWhatFails) {
         R"({"rationale": "b", "changes": [{"node": "bin", "param": "value", "value": 175}]})",
     });
     llm::LlmAdvisor advisor = fakeLlmAdvisor(service);
-    AssistService assist(*workflows, *sessions, advisor, *editor, *runner, *goldenCases, bus);
+    AssistService assist(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
     auto request = makeRequest(1.0);
     request.hardeningRounds = 4;
-    auto result = assist.run(request);
+    auto result = assist.run(request, advisor);
     ASSERT_TRUE(result.ok()) << result.error().message;
     ASSERT_EQ(service.bodies.size(), 2u);
     EXPECT_NE(service.bodies[0].find("tuning"), std::string::npos);
@@ -993,4 +993,158 @@ TEST_F(AssistantLocating, AdvisorCannotChangeTheTemplate) {
     ASSERT_TRUE(result.ok()) << result.error().message;
     EXPECT_EQ(result.value().rejected, 1);
     EXPECT_EQ(result.value().endReason, "criteria-met");
+}
+
+// ---------- 给界面用的部分（docs/ddd/19-assistant-web.md）----------
+
+// 会话 ID 在循环开始之前就交出来，这时别的线程已经能用 getSession 看到它
+TEST_F(AssistantIntegration, MonitorLearnsTheSessionIdBeforeTheLoopStarts) {
+    ScriptedAdvisor advisor("scripted:test", goodScript());
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    struct Watching : RunMonitor {
+        explicit Watching(AssistService& s) : service(s) {}
+        void sessionStarted(const std::string& sessionId) override {
+            ++calls;
+            id = sessionId;
+            auto view = service.getSession(sessionId);
+            visible = view.ok();
+            if (view) statusThen = view.value().status;
+        }
+        AssistService& service;
+        int calls = 0;
+        bool visible = false;
+        std::string id, statusThen;
+    } monitor(service);
+
+    auto result = service.run(makeRequest(1.0), advisor, &monitor);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    EXPECT_EQ(monitor.calls, 1);
+    EXPECT_EQ(monitor.id, result.value().sessionId);
+    EXPECT_TRUE(monitor.visible);
+    EXPECT_EQ(monitor.statusThen, "in-progress");
+}
+
+// 任务书有问题时会话根本没有开始：监视器不会被叫到
+TEST_F(AssistantIntegration, MonitorIsNotCalledWhenTheBriefIsRejected) {
+    ScriptedAdvisor advisor("scripted:test", goodScript());
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    struct Counting : RunMonitor {
+        void sessionStarted(const std::string&) override { ++calls; }
+        int calls = 0;
+    } monitor;
+    auto request = makeRequest(1.0);
+    request.workflowId = "no-such-workflow";
+    EXPECT_FALSE(service.run(request, advisor, &monitor).ok());
+    EXPECT_EQ(monitor.calls, 0);
+}
+
+// 取消在两轮之间生效；取消之后照常做盲测（正好一次，A7）、出报告，仍然可以采纳
+TEST_F(AssistantIntegration, CancelEndsBetweenRoundsAndStillProducesAReport) {
+    ScriptedAdvisor advisor("scripted:test", goodScript());
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    struct CancelAfterTwo : RunMonitor {
+        bool cancelRequested() override { return ++asked > 2; }  // 前两轮放行，第三轮开始前喊停
+        int asked = 0;
+    } monitor;
+
+    auto result = service.run(makeRequest(1.0), advisor, &monitor);
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const SessionView& v = result.value();
+    EXPECT_EQ(v.status, "ended");
+    EXPECT_EQ(v.endReason, "cancelled");
+    EXPECT_EQ(v.rounds, 2);
+    EXPECT_EQ(v.phase, "done");
+    EXPECT_TRUE(v.blind.has_value());
+    EXPECT_NE(v.reportMarkdown.find("被取消"), std::string::npos);
+    EXPECT_EQ(draftParam(v.candidateRecipeId, "vision.threshold", "value"), 195);  // 停在目前最好的状态
+    EXPECT_TRUE(service.adopt(v.sessionId).ok());
+}
+
+// 每一轮的内容都交得出来：改了什么（从多少到多少）、理由、结果、评估
+TEST_F(AssistantIntegration, ViewCarriesEveryRound) {
+    auto script = goodScript();
+    script.insert(script.begin() + 1, setParam("blobs", "minArea", 5000, "越界的提议"));  // 超出 1～2000：被规则拒绝
+    ScriptedAdvisor advisor("scripted:test", script);
+    auto result = run(advisor, makeRequest(1.0));
+    ASSERT_TRUE(result.ok()) << result.error().message;
+    const SessionView& v = result.value();
+
+    ASSERT_EQ(v.roundList.size(), 4u);
+    // 第 1 轮：阈值 100 → 140，没有变好，回退
+    EXPECT_EQ(v.roundList[0].changes.at(0).name, "bin.value");
+    EXPECT_EQ(v.roundList[0].changes.at(0).from, 100);
+    EXPECT_EQ(v.roundList[0].changes.at(0).to, 140);
+    EXPECT_EQ(v.roundList[0].rationale, "先提高一点");
+    EXPECT_EQ(v.roundList[0].outcome, "applied");
+    EXPECT_EQ(v.roundList[0].decision, "rolled-back");
+    ASSERT_TRUE(v.roundList[0].evaluation.has_value());
+    // 第 2 轮：被规则拒绝，带着原因，没有评估
+    EXPECT_EQ(v.roundList[1].outcome, "rejected");
+    EXPECT_FALSE(v.roundList[1].rejectReason.empty());
+    EXPECT_FALSE(v.roundList[1].evaluation.has_value());
+    // 第 3 轮：上一次改阈值被回退了，所以“改之前”仍然是 100
+    EXPECT_EQ(v.roundList[2].changes.at(0).from, 100);
+    EXPECT_EQ(v.roundList[2].changes.at(0).to, 195);
+    EXPECT_EQ(v.roundList[2].decision, "kept");
+    // 第 4 轮：达标
+    EXPECT_EQ(v.roundList[3].changes.at(0).name, "blobs.minArea");
+    EXPECT_TRUE(v.roundList[3].evaluation->meetsCriteria);
+
+    EXPECT_EQ(v.goal, "检出亮斑");
+    EXPECT_EQ(v.workflowName, "亮斑检测");
+    EXPECT_GT(v.startedAtMs, 0);
+    ASSERT_TRUE(v.baseline.has_value());
+    EXPECT_FALSE(v.baseline->meetsCriteria);
+    ASSERT_TRUE(v.tuning.has_value());
+    EXPECT_TRUE(v.tuning->meetsCriteria);
+    ASSERT_EQ(v.tunables.size(), 3u);
+    EXPECT_EQ(v.tunables[0].name, "bin.value");
+    EXPECT_EQ(v.tunables[0].best, 195);
+    EXPECT_FALSE(v.robustness.empty());  // 工作流声明了稳健性检查：报告里总有
+
+    // 存下来再读回来，内容一样
+    const auto again = AssistService(*workflows, *sessions, *editor, *runner, *goldenCases, bus).getSession(v.sessionId);
+    ASSERT_TRUE(again.ok());
+    EXPECT_EQ(again.value().roundList.size(), 4u);
+    EXPECT_EQ(again.value().startedAtMs, v.startedAtMs);
+}
+
+// 会话开始之后做不下去：不能把它留在“进行中”
+TEST_F(AssistantIntegration, FailureAfterStartLeavesTheSessionEndedNotInProgress) {
+    ScriptedAdvisor advisor("scripted:test", goodScript());
+    // 评估规则那一侧出错（模拟：基准图集中途读不出来了）
+    struct BrokenGolden : GoldenCases {
+        explicit BrokenGolden(GoldenCases& real) : real_(real) {}
+        Result<std::vector<CaseInfo>> cases(const std::string& id) override { return real_.cases(id); }
+        Result<EvaluationData> evaluate(const std::string&, const std::vector<CaseOutcome>&) override {
+            return Result<EvaluationData>::failure("test.broken", "模拟：评估做不下去");
+        }
+        bool betterThan(const EvaluationData& a, const EvaluationData& b) override { return real_.betterThan(a, b); }
+        GoldenCases& real_;
+    } broken(*goldenCases);
+    AssistService service(*workflows, *sessions, *editor, *runner, broken, bus);
+    const auto result = service.run(makeRequest(1.0), advisor);
+    ASSERT_FALSE(result.ok());
+    EXPECT_EQ(result.error().code, "test.broken");
+    const auto ids = service.listSessions();
+    ASSERT_EQ(ids.size(), 1u);
+    const auto view = service.getSession(ids[0]).value();
+    EXPECT_EQ(view.status, "ended");
+    EXPECT_EQ(view.endReason, "failed");
+    EXPECT_FALSE(service.adopt(ids[0]).ok());  // 没有报告，不能采纳（A8）
+    EXPECT_TRUE(service.abandon(ids[0]).ok());
+}
+
+// 工作流的清单：名字、说明、可调项，给人挑选用
+TEST_F(AssistantIntegration, ListsWorkflowsForPeopleToChooseFrom) {
+    AssistService service(*workflows, *sessions, *editor, *runner, *goldenCases, bus);
+    const auto list = service.listWorkflows();
+    ASSERT_EQ(list.size(), 1u);
+    EXPECT_EQ(list[0].id, "bright-spot");
+    EXPECT_EQ(list[0].name, "亮斑检测");
+    EXPECT_EQ(list[0].nodes.size(), 5u);
+    ASSERT_EQ(list[0].tunables.size(), 3u);
+    EXPECT_EQ(list[0].tunables[1].name, "blobs.minArea");
+    EXPECT_EQ(list[0].tunables[1].max, 2000);
+    EXPECT_TRUE(list[0].templateSlots.empty());
 }

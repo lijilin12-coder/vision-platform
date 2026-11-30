@@ -303,7 +303,12 @@ Result<std::string> JsonWorkflowRepository::importFile(const fs::path& file) {
     if (!in) return R::failure("workflow.bad_file", "无法读取 " + pathToUtf8(file));
     std::stringstream ss;
     ss << in.rdbuf();
-    auto workflow = parseWorkflow(ss.str());
+    return importText(ss.str());
+}
+
+Result<std::string> JsonWorkflowRepository::importText(const std::string& jsonText) {
+    using R = Result<std::string>;
+    auto workflow = parseWorkflow(jsonText);
     if (!workflow) return workflow.error();
     if (!safeFileName(workflow.value().id())) return R::failure("persistence.bad_id", "工作流 ID 不能用作文件名");
     if (auto st = writeFileAtomically(dir_ / (workflow.value().id() + ".json"), workflowToJson(workflow.value())); !st) {
@@ -349,6 +354,7 @@ Status JsonAssistSessionRepository::save(const AssistSession& session) {
                     {"hardeningRounds", s.budget.hardeningRounds}}},
         {"advisor", s.advisor},
         {"candidateRecipe", s.candidateRecipeId},
+        {"startedAtMs", s.startedAtMs},
         {"workflow", workflowJson(session.workflow())},
         {"tuningCases", s.tuningCaseIds},
         {"initialValues", s.initialValues},
@@ -367,12 +373,17 @@ Status JsonAssistSessionRepository::save(const AssistSession& session) {
         {"robustness", robustnessJson(s.robustness)},
         {"robustnessRecorded", s.robustnessRecorded},
         {"report", s.report ? reportJson(*s.report) : json(nullptr)}};
+    std::lock_guard<std::mutex> lock(mutex_);
     return writeFileAtomically(fileOf(s.id), j.dump(2));
 }
 
 std::optional<AssistSession> JsonAssistSessionRepository::find(const SessionId& id) const try {
     if (!safeFileName(id)) return std::nullopt;
-    auto read = readJson(fileOf(id));
+    std::optional<json> read;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);  // 只在读文件的这一小段拿锁；读完文件就关上了
+        read = readJson(fileOf(id));
+    }
     if (!read) return std::nullopt;
     const json& j = *read;
     auto workflow = workflowFromJson(j.at("workflow"));
@@ -395,6 +406,7 @@ std::optional<AssistSession> JsonAssistSessionRepository::find(const SessionId& 
     s.budget.maxSeconds = j.at("budget").at("maxSeconds").get<double>();
     s.advisor = j.at("advisor").get<std::string>();
     s.candidateRecipeId = j.at("candidateRecipe").get<std::string>();
+    s.startedAtMs = j.value("startedAtMs", std::int64_t{0});  // 旧的记录里没有
     s.tuningCaseIds = j.at("tuningCases").get<std::vector<std::string>>();
     s.initialValues = j.at("initialValues").get<std::map<std::string, double>>();
     s.currentValues = j.at("currentValues").get<std::map<std::string, double>>();

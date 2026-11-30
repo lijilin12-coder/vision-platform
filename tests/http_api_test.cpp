@@ -10,6 +10,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -675,4 +677,357 @@ TEST_F(HttpApi, ParameterChangeToPreviewRoundTripIsFast) {
             EXPECT_LT(best, 3000.0);
         }
     }
+}
+
+// ---------- 方案助手（docs/ddd/19-assistant-web.md）----------
+//
+// 助手的规则在领域层和应用层的测试里。这里测的是“让它在后台运行”这一层：
+// 马上回复、能看进度、能取消、同时只跑一个，以及采纳前后方案列表的变化。
+
+namespace {
+
+// 亮斑检测的工作流。阈值的初始值故意很差（60：背景都被当成亮斑），要靠调参才达标
+const char* kAssistWorkflow = R"({
+  "id": "bright-spot", "name": "亮斑检测", "description": "灰度 → 阈值 → 连通域 → 数量判定",
+  "nodes": [
+    {"key": "input", "operator": "vision.image_input"},
+    {"key": "gray", "operator": "vision.to_gray"},
+    {"key": "bin", "operator": "vision.threshold", "params": {"method": "fixed"}},
+    {"key": "blobs", "operator": "vision.blob"},
+    {"key": "judge", "operator": "vision.judge_count", "params": {"maxCount": 0}}
+  ],
+  "edges": [["input.image", "gray.image"], ["gray.image", "bin.image"], ["bin.region", "blobs.region"],
+            ["blobs.blobs", "judge.blobs"]],
+  "tunables": [{"node": "bin", "param": "value", "min": 0, "max": 255, "initial": 60, "hint": "比背景亮、比亮斑暗"}]
+})";
+
+// 一个“先等着”的顾问：每次被问都停在门口，直到测试把门打开。
+// 用它把会话稳稳地停在“进行中”，测试不用靠 sleep 去碰运气。
+struct Gate {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool open = false;
+    int waiting = 0;
+    void release() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            open = true;
+        }
+        changed.notify_all();
+    }
+    void waitUntilSomeoneWaits() {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait_for(lock, std::chrono::seconds(30), [this] { return waiting > 0; });
+    }
+};
+class GatedAdvisor final : public assistant::RecipeAdvisor {
+public:
+    explicit GatedAdvisor(std::shared_ptr<Gate> gate) : gate_(std::move(gate)) {}
+    std::string name() const override { return "gated"; }
+    Result<assistant::Proposal> propose(const assistant::AdvisorView&) override {
+        std::unique_lock<std::mutex> lock(gate_->mutex);
+        ++gate_->waiting;
+        gate_->changed.notify_all();
+        gate_->changed.wait(lock, [this] { return gate_->open; });
+        assistant::Proposal p;
+        // 故意提一个没用的修改（65 还是比背景暗）：这一轮之后仍然没有达标，会话不会自己结束
+        p.changes.push_back({assistant::ProposedChange::Kind::SetParam, "bin", "value", 65});
+        p.rationale = "试一个小一点的改动";
+        return p;
+    }
+
+private:
+    std::shared_ptr<Gate> gate_;
+};
+
+class AssistApi : public HttpApi {
+protected:
+    void TearDown() override {
+        gate->release();  // 不管测试在哪一步失败，都不能让后台的会话一直等着
+        HttpApi::TearDown();
+    }
+
+    // 导入工作流，做一个基准图集（8 幅合格、8 幅不合格，各不相同）。返回基准图集的 ID
+    std::string prepare() {
+        const auto imported = toReply(client->Post("/api/assist/workflows", kAssistWorkflow, "application/json"));
+        EXPECT_EQ(imported.status, 201) << imported.raw;
+        const fs::path okDir = dir / pathFromUtf8("图像") / "ok", ngDir = dir / pathFromUtf8("图像") / "ng";
+        fs::create_directories(okDir);
+        fs::create_directories(ngDir);
+        for (int i = 0; i < 8; ++i) {
+            // 背景的灰度每幅差一点：同样内容的图像是同一个样本，不能在一个基准图集里出现两次
+            for (const bool ng : {false, true}) {
+                cv::Mat m(120, 160, CV_8UC1, cv::Scalar(70 + i * 2 + (ng ? 1 : 0)));
+                if (ng) cv::circle(m, {40 + 10 * i, 60}, 8, cv::Scalar(240), cv::FILLED);
+                const auto file = (ng ? ngDir : okDir) / (std::to_string(i) + ".png");
+                EXPECT_TRUE(imaging::saveImage(pathToUtf8(file), imaging::fromMat(m).value()).ok());
+            }
+        }
+        const auto created = post("/api/golden-sets", {{"name", "亮斑"}, {"okDirectory", pathToUtf8(okDir)}, {"ngDirectory", pathToUtf8(ngDir)}});
+        EXPECT_EQ(created.status, 201) << created.raw;
+        return created.body.value("id", "");
+    }
+
+    json brief(const std::string& goldenSetId, const std::string& advisorId = "search") {
+        return {{"goal", "检出亮斑"}, {"goldenSetId", goldenSetId}, {"workflowId", "bright-spot"}, {"advisorId", advisorId},
+                {"hardeningRounds", 0}, {"maxRounds", 20}};
+    }
+
+    void addGatedAdvisor() {
+        server->assistRunner().addAdvisor({"gated", "先等着的顾问", false, "", true, ""},
+                                          [g = gate]() -> Result<std::unique_ptr<assistant::RecipeAdvisor>> {
+                                              return std::unique_ptr<assistant::RecipeAdvisor>(std::make_unique<GatedAdvisor>(g));
+                                          });
+    }
+
+    // 隔一会儿问一次，直到会话不在运行。返回最后一次的回复
+    Reply waitUntilStopped(const std::string& sessionId) {
+        Reply r;
+        for (int i = 0; i < 3000; ++i) {
+            r = get("/api/assist/sessions/" + sessionId);
+            if (r.status != 200 || !r.body.value("running", false)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return r;
+    }
+
+    json recipeEntry(const std::string& recipeId) {
+        const Reply list = get("/api/recipes");  // 先放进变量：直接在临时对象上遍历，遍历到一半它就没了
+        for (const auto& r : list.body.at("recipes")) {
+            if (r.at("id") == recipeId) return r;
+        }
+        return nullptr;
+    }
+
+    std::shared_ptr<Gate> gate = std::make_shared<Gate>();
+};
+
+}  // namespace
+
+TEST_F(AssistApi, WorkflowsCanBeImportedAndListedWithWhatPeopleNeedToChoose) {
+    EXPECT_TRUE(get("/api/assist/workflows").body.at("workflows").empty());
+    prepare();
+    const auto list = get("/api/assist/workflows").body.at("workflows");
+    ASSERT_EQ(list.size(), 1u);
+    EXPECT_EQ(list[0].at("id"), "bright-spot");
+    EXPECT_EQ(list[0].at("name"), "亮斑检测");
+    EXPECT_EQ(list[0].at("nodes").size(), 5u);
+    EXPECT_EQ(list[0].at("tunables")[0].at("name"), "bin.value");
+    EXPECT_EQ(list[0].at("tunables")[0].at("max"), 255);
+    EXPECT_TRUE(list[0].at("templateSlots").empty());
+
+    // 不合规则的工作流被拒绝，原因是工作流自己的检查给的
+    const auto bad = toReply(client->Post("/api/assist/workflows", R"({"id": "x", "name": "坏的", "nodes": [], "edges": [], "tunables": []})", "application/json"));
+    EXPECT_EQ(bad.status, 422) << bad.raw;
+    EXPECT_FALSE(bad.body.value("message", "").empty());
+    EXPECT_EQ(toReply(client->Post("/api/assist/workflows", "这不是 JSON", "application/json")).status, 422);
+}
+
+TEST_F(AssistApi, AlwaysOffersTheSearchAdvisorWhichSendsNothingOut) {
+    const auto list = get("/api/assist/advisors").body.at("advisors");
+    ASSERT_EQ(list.size(), 1u);
+    EXPECT_EQ(list[0].at("id"), "search");
+    EXPECT_EQ(list[0].at("external"), false);
+    EXPECT_EQ(list[0].at("available"), true);
+}
+
+// 大模型顾问：启动时配置；列出来的只有名字和主机名；密钥没设时标成不可用并说明原因
+TEST_F(AssistApi, LlmAdvisorIsConfiguredAtStartupAndNeverRevealsTheKey) {
+    fs::create_directories(dir);
+    // 中文文件名要用 pathFromUtf8：Windows 上直接把 "…" 交给 path，会按系统的代码页而不是 UTF-8 去读
+    const fs::path config = dir / pathFromUtf8("llm.测试.json");
+    {
+        std::ofstream out(config, std::ios::binary);
+        out << R"({"protocol": "openai", "baseUrl": "https://llm.example.com/v1", "model": "some-model", "apiKeyEnv": "VISION_TEST_KEY_THAT_IS_NOT_SET"})";
+    }
+    ASSERT_TRUE(server->assistRunner().addLlmAdvisor(pathToUtf8(config)).ok());
+    EXPECT_FALSE(server->assistRunner().addLlmAdvisor(pathToUtf8(config)).ok());  // 同一个名字不能加两次
+    EXPECT_FALSE(server->assistRunner().addLlmAdvisor(pathToUtf8(dir / pathFromUtf8("没有这个文件.json"))).ok());
+
+    const auto list = get("/api/assist/advisors").body.at("advisors");
+    ASSERT_EQ(list.size(), 2u);
+    EXPECT_EQ(list[1].at("id"), "llm.测试");
+    EXPECT_EQ(list[1].at("external"), true);
+    EXPECT_EQ(list[1].at("endpoint"), "llm.example.com");
+    EXPECT_EQ(list[1].at("available"), false);
+    EXPECT_NE(list[1].at("unavailableReason").get<std::string>().find("VISION_TEST_KEY_THAT_IS_NOT_SET"), std::string::npos);
+
+    // 不能用的顾问开始不了会话，也不会留下半截的东西
+    const auto goldenSetId = prepare();
+    const auto refused = post("/api/assist/sessions", brief(goldenSetId, "llm.测试"));
+    EXPECT_EQ(refused.status, 422) << refused.raw;
+    EXPECT_EQ(refused.body.value("code", ""), "assistant.advisor_unavailable");
+    EXPECT_TRUE(get("/api/assist/sessions").body.at("sessions").empty());
+}
+
+// 整条路：开始 → 马上回复 → 在后台调到达标 → 报告 → 采纳
+TEST_F(AssistApi, SessionRunsInTheBackgroundToAReportAndCanBeAdopted) {
+    const auto goldenSetId = prepare();
+    const auto started = post("/api/assist/sessions", brief(goldenSetId));
+    ASSERT_EQ(started.status, 201) << started.raw;
+    const std::string sessionId = started.body.at("sessionId");
+    const std::string candidate = started.body.at("candidateRecipeId");
+    EXPECT_EQ(started.body.at("workflowName"), "亮斑检测");
+    EXPECT_GT(started.body.at("startedAtMs").get<std::int64_t>(), 0);
+
+    const auto done = waitUntilStopped(sessionId);
+    ASSERT_EQ(done.status, 200) << done.raw;
+    EXPECT_EQ(done.body.at("status"), "ended");
+    EXPECT_EQ(done.body.at("endReason"), "criteria-met");
+    EXPECT_EQ(done.body.at("phase"), "done");
+    EXPECT_EQ(done.body.at("tuning").at("meetsCriteria"), true);
+    EXPECT_EQ(done.body.at("baseline").at("meetsCriteria"), false);
+    EXPECT_FALSE(done.body.at("blind").is_null());  // 默认留出 30% 作盲测
+    ASSERT_FALSE(done.body.at("roundList").empty());
+    const auto& first = done.body.at("roundList")[0];
+    EXPECT_EQ(first.at("changes")[0].at("name"), "bin.value");
+    EXPECT_EQ(first.at("changes")[0].at("from"), 60);
+    EXPECT_EQ(done.body.at("failure"), "");
+
+    // 列表里有它
+    const auto sessions = get("/api/assist/sessions").body.at("sessions");
+    ASSERT_EQ(sessions.size(), 1u);
+    EXPECT_EQ(sessions[0].at("sessionId"), sessionId);
+    EXPECT_EQ(sessions[0].at("running"), false);
+
+    // 完整的报告是 Markdown
+    const auto report = get("/api/assist/sessions/" + sessionId + "/report");
+    EXPECT_EQ(report.status, 200);
+    EXPECT_NE(report.contentType.find("text/markdown"), std::string::npos);
+    EXPECT_NE(report.raw.find("# 助手报告"), std::string::npos);
+
+    // 采纳之前：它是这个会话的候选方案。采纳之后：是一份普通的草稿
+    EXPECT_EQ(recipeEntry(candidate).at("candidateOf"), sessionId);
+    const auto adopted = post("/api/assist/sessions/" + sessionId + "/adopt");
+    ASSERT_EQ(adopted.status, 200) << adopted.raw;
+    EXPECT_EQ(adopted.body.at("status"), "adopted");
+    EXPECT_TRUE(recipeEntry(candidate).at("candidateOf").is_null());
+    // 已经处理过的不能再处理；原因是聚合给的
+    const auto again = post("/api/assist/sessions/" + sessionId + "/adopt");
+    EXPECT_EQ(again.status, 422);
+    EXPECT_EQ(again.body.value("code", ""), "assistant.already_decided");
+    // 采纳不是发布：方案还没有版本，发布仍然是人的事
+    EXPECT_EQ(post("/api/recipes/" + candidate + "/publish").status, 201);
+}
+
+TEST_F(AssistApi, BadBriefsAreRefusedOnTheSpot) {
+    const auto goldenSetId = prepare();
+    auto noWorkflow = brief(goldenSetId);
+    noWorkflow["workflowId"] = "no-such-workflow";
+    const auto r1 = post("/api/assist/sessions", noWorkflow);
+    EXPECT_EQ(r1.status, 404) << r1.raw;
+    EXPECT_EQ(r1.body.value("code", ""), "assistant.workflow_not_found");
+
+    EXPECT_EQ(post("/api/assist/sessions", brief(goldenSetId, "no-such-advisor")).status, 404);
+    EXPECT_EQ(post("/api/assist/sessions", brief("no-such-golden-set")).status, 404);
+    EXPECT_EQ(post("/api/assist/sessions", {{"goal", "缺了别的"}}).status, 400);
+    auto wrongType = brief(goldenSetId);
+    wrongType["maxRounds"] = "很多";
+    EXPECT_EQ(post("/api/assist/sessions", wrongType).status, 400);
+    // 规则不允许的预算：原因是聚合给的
+    auto noBudget = brief(goldenSetId);
+    noBudget["maxRounds"] = 0;
+    const auto r2 = post("/api/assist/sessions", noBudget);
+    EXPECT_EQ(r2.status, 422) << r2.raw;
+    EXPECT_EQ(r2.body.value("code", ""), "assistant.bad_budget");
+
+    EXPECT_TRUE(get("/api/assist/sessions").body.at("sessions").empty());
+    EXPECT_EQ(get("/api/assist/sessions/no-such-session").status, 404);
+    EXPECT_EQ(post("/api/assist/sessions/no-such-session/cancel").status, 404);
+    EXPECT_EQ(post("/api/assist/sessions/no-such-session/adopt").status, 404);
+    EXPECT_EQ(post("/api/assist/sessions/no-such-session/abandon").status, 404);
+    EXPECT_EQ(get("/api/assist/sessions/no-such-session/report").status, 404);
+
+    // 拒绝之后还能正常开始（没有留下“还在运行”的假象）
+    EXPECT_EQ(post("/api/assist/sessions", brief(goldenSetId)).status, 201);
+}
+
+// 同时只跑一个；还在跑的不能放弃、不能采纳；取消在这一轮结束之后生效，照样有报告
+TEST_F(AssistApi, OneAtATimeAndCancelStillYieldsAReport) {
+    addGatedAdvisor();
+    const auto goldenSetId = prepare();
+    const auto started = post("/api/assist/sessions", brief(goldenSetId, "gated"));
+    ASSERT_EQ(started.status, 201) << started.raw;
+    const std::string sessionId = started.body.at("sessionId");
+    gate->waitUntilSomeoneWaits();  // 第 1 轮：顾问正在“想”
+
+    const auto during = get("/api/assist/sessions/" + sessionId);
+    EXPECT_EQ(during.body.at("running"), true);
+    EXPECT_EQ(during.body.at("status"), "in-progress");
+    EXPECT_EQ(during.body.at("phase"), "tuning");
+    EXPECT_EQ(during.body.at("cancelRequested"), false);
+    EXPECT_EQ(get("/api/assist/sessions").body.at("sessions")[0].at("running"), true);
+
+    const auto second = post("/api/assist/sessions", brief(goldenSetId));
+    EXPECT_EQ(second.status, 422) << second.raw;
+    EXPECT_EQ(second.body.value("code", ""), "assistant.busy");
+    const auto abandon = post("/api/assist/sessions/" + sessionId + "/abandon");
+    EXPECT_EQ(abandon.status, 422);
+    EXPECT_EQ(abandon.body.value("code", ""), "assistant.still_running");
+    EXPECT_EQ(post("/api/assist/sessions/" + sessionId + "/adopt").body.value("code", ""), "assistant.not_ended");
+
+    const auto cancelled = post("/api/assist/sessions/" + sessionId + "/cancel");
+    ASSERT_EQ(cancelled.status, 200) << cancelled.raw;
+    EXPECT_EQ(cancelled.body.at("cancelRequested"), true);
+    EXPECT_EQ(cancelled.body.at("running"), true);  // 这一轮还没结束
+
+    gate->release();
+    const auto done = waitUntilStopped(sessionId);
+    EXPECT_EQ(done.body.at("status"), "ended");
+    EXPECT_EQ(done.body.at("endReason"), "cancelled");
+    EXPECT_EQ(done.body.at("phase"), "done");
+    EXPECT_EQ(done.body.at("rounds"), 1);
+    EXPECT_FALSE(done.body.at("tuning").is_null());
+
+    // 停下来之后：不能再取消；可以放弃；下一个会话可以开始了
+    EXPECT_EQ(post("/api/assist/sessions/" + sessionId + "/cancel").body.value("code", ""), "assistant.not_running");
+    const auto abandoned = post("/api/assist/sessions/" + sessionId + "/abandon");
+    ASSERT_EQ(abandoned.status, 200) << abandoned.raw;
+    EXPECT_EQ(abandoned.body.at("status"), "abandoned");
+    // 放弃的候选方案仍然不算用户自己的草稿
+    EXPECT_EQ(recipeEntry(abandoned.body.at("candidateRecipeId")).at("candidateOf"), sessionId);
+    EXPECT_EQ(post("/api/assist/sessions", brief(goldenSetId)).status, 201);
+}
+
+// 会话还在跑的时候关服务：请它停下、等它结束，不卡死也不崩
+TEST_F(AssistApi, ShuttingDownWhileASessionRunsIsClean) {
+    const auto goldenSetId = prepare();
+    auto request = brief(goldenSetId);
+    request["maxRounds"] = 500;
+    ASSERT_EQ(post("/api/assist/sessions", request).status, 201);
+    // 不等它：TearDown 里直接销毁服务
+}
+
+// 服务重启时进行到一半的会话：记录里还是“进行中”，但没有线程在跑它——只能放弃
+TEST_F(AssistApi, InterruptedSessionCanOnlyBeAbandoned) {
+    addGatedAdvisor();
+    const auto goldenSetId = prepare();
+    const auto started = post("/api/assist/sessions", brief(goldenSetId, "gated"));
+    ASSERT_EQ(started.status, 201) << started.raw;
+    const std::string sessionId = started.body.at("sessionId");
+    gate->waitUntilSomeoneWaits();
+    // 模拟“进程没了”：把这时候的会话记录留一份，等会话正常结束之后再放回去
+    const fs::path record = platform->assistSessions.fileOf(sessionId);
+    std::string frozen;
+    {
+        std::ifstream in(record, std::ios::binary);
+        frozen.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    ASSERT_FALSE(frozen.empty());
+    post("/api/assist/sessions/" + sessionId + "/cancel");
+    gate->release();
+    waitUntilStopped(sessionId);
+    server->assistRunner().wait();
+    {
+        std::ofstream out(record, std::ios::binary | std::ios::trunc);
+        out << frozen;
+    }
+
+    const auto interrupted = get("/api/assist/sessions/" + sessionId);
+    EXPECT_EQ(interrupted.body.at("status"), "in-progress");
+    EXPECT_EQ(interrupted.body.at("running"), false);
+    EXPECT_EQ(post("/api/assist/sessions/" + sessionId + "/adopt").status, 422);
+    const auto abandoned = post("/api/assist/sessions/" + sessionId + "/abandon");
+    ASSERT_EQ(abandoned.status, 200) << abandoned.raw;
+    EXPECT_EQ(abandoned.body.at("status"), "abandoned");
 }

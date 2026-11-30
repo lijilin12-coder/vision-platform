@@ -5,6 +5,7 @@ import "./style.css";
 
 import { createApp } from "vue";
 import App from "./App.vue";
+import { createAssistant } from "./assistant";
 import { createEditor } from "./editor";
 import { HttpPlatformClient } from "./platform/HttpPlatformClient";
 import { createReleases } from "./releases";
@@ -14,4 +15,4 @@ import { createStations } from "./stations";
 const client = new HttpPlatformClient();
 const editor = createEditor(client, { storage: window.localStorage });
 const stations = createStations(client);
-createApp(App).provide("editor", editor).provide("stations", stations).provide("releases", createReleases(client)).mount("#app");
+createApp(App).provide("editor", editor).provide("stations", stations).provide("releases", createReleases(client)).provide("assistant", createAssistant(client)).mount("#app");

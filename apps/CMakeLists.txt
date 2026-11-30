@@ -61,10 +61,14 @@ add_executable(vision-line line/main.cpp)
 target_link_libraries(vision-line PRIVATE vision_line_commands vision_line_api vision_operators)
 vision_copy_onnxruntime(vision-line)
 
+# 让方案助手在后台运行的部件（给界面用；docs/ddd/19-assistant-web.md）
+add_library(vision_assist_runner STATIC common/assist_runner.cpp)
+target_link_libraries(vision_assist_runner PUBLIC vision_platform_assembly)
+
 # ---- 服务：HTTP 接口（一个库，测试也要链接它）+ 入口程序 ----
 add_library(vision_http_api STATIC runtime/http_api.cpp)
 target_include_directories(vision_http_api PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
-target_link_libraries(vision_http_api PUBLIC vision_platform_assembly vision_station_runner PRIVATE httplib::httplib)
+target_link_libraries(vision_http_api PUBLIC vision_platform_assembly vision_station_runner vision_assist_runner PRIVATE httplib::httplib)
 
 add_executable(vision-runtime runtime/main.cpp)
 # vision_operators 是 OBJECT 库（算子靠全局对象的构造函数注册自己）：它的目标文件只会进入【直接】链接它的目标，

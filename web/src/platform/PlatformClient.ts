@@ -1,4 +1,4 @@
-import type { Acceptance, DebugRun, GoldenSet, NewGoldenSet, ModelInfo, OperatorMeta, ParamValue, Recipe, RecipeSummary, QualitySummary, RecordQuery, Release, Roi, SavedRecord, Station, UploadedImage } from "./types";
+import type { Advisor, AssistSession, AssistSummary, NewAssistSession, Workflow, Acceptance, DebugRun, GoldenSet, NewGoldenSet, ModelInfo, OperatorMeta, ParamValue, Recipe, RecipeSummary, QualitySummary, RecordQuery, Release, Roi, SavedRecord, Station, UploadedImage } from "./types";
 
 // 界面使用平台的唯一入口。
 //
@@ -58,6 +58,22 @@ export interface PlatformClient {
   reviewRecord(stationId: string, recordId: string, truth: "OK" | "NG", note?: string): Promise<SavedRecord>;
   // 把复判过的图像导出成 <directory>/ok 和 <directory>/ng（后端那台机器上）
   exportReviewed(stationId: string, directory: string): Promise<{ ok: number; ng: number; withoutImage: number }>;
+
+  // ---- 方案助手 ----
+  listWorkflows(): Promise<Workflow[]>;
+  // jsonText：工作流文件的内容（格式见 samples/workflows/）。同一个 ID 再导入就是替换
+  importWorkflow(jsonText: string): Promise<Workflow>;
+  listAdvisors(): Promise<Advisor[]>;
+  listAssistSessions(): Promise<AssistSummary[]>; // 新的在前
+  // 开始一次会话。它在后端的后台运行：这里马上返回，之后用 getAssistSession 看进度
+  startAssistSession(brief: NewAssistSession): Promise<AssistSession>;
+  getAssistSession(sessionId: string): Promise<AssistSession>;
+  // 请它停下。真正停下要等这一轮结束；之后照常有报告
+  cancelAssistSession(sessionId: string): Promise<AssistSession>;
+  adoptAssistSession(sessionId: string): Promise<AssistSession>;
+  abandonAssistSession(sessionId: string): Promise<AssistSession>;
+  // 完整的报告（Markdown 文件），可以直接放进 <a href>
+  assistReportUrl(sessionId: string): string;
 
   // 返回可以直接放进 <img src> 的地址。（不返回字节：鸿蒙的桥不一定传得了二进制，那时可以换成别的地址形式。）
   imageUrl(imageId: string): string;

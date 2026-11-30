@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
+import AssistantPage from "./components/AssistantPage.vue";
 import FlowCanvas from "./components/FlowCanvas.vue";
 import OperatorPalette from "./components/OperatorPalette.vue";
 import ParamPanel from "./components/ParamPanel.vue";
@@ -12,9 +13,19 @@ const editor = useEditor();
 const state = editor.state;
 const fileInput = ref<HTMLInputElement | null>(null);
 const newName = ref("");
-const page = ref<"editor" | "releases" | "stations">("editor");
+const page = ref<"editor" | "assistant" | "releases" | "stations">("editor");
 
 onMounted(() => editor.init());
+// 回到编辑页时重新取一次方案的列表：它可能在别的页面上变了（例如在助手页面采纳了一个候选方案）
+watch(page, (now) => {
+  if (now === "editor") void editor.refreshRecipes();
+});
+
+// 助手页面上点了“在编辑器里查看”
+async function openFromAssistant(recipeId: string) {
+  page.value = "editor";
+  await editor.openRecipe(recipeId);
+}
 
 function onFile(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0];
@@ -36,6 +47,7 @@ async function create() {
       <strong class="brand">视觉检测平台</strong>
       <nav class="tabs">
         <a :class="{ active: page === 'editor' }" data-tab="editor" @click="page = 'editor'">方案编辑</a>
+        <a :class="{ active: page === 'assistant' }" data-tab="assistant" @click="page = 'assistant'">方案助手</a>
         <a :class="{ active: page === 'releases' }" data-tab="releases" @click="page = 'releases'">上线包</a>
         <a :class="{ active: page === 'stations' }" data-tab="stations" @click="page = 'stations'">工位</a>
       </nav>
@@ -43,6 +55,7 @@ async function create() {
       <select :value="state.recipe?.id ?? ''" data-recipe-select @change="editor.openRecipe(($event.target as HTMLSelectElement).value)">
         <option value="" disabled>打开方案…</option>
         <option v-for="r in state.recipes" :key="r.id" :value="r.id">{{ r.name }}</option>
+        <option v-if="state.candidateOf && state.recipe" :value="state.recipe.id">{{ state.recipe.name }}（没采纳的候选方案）</option>
       </select>
       <input v-model="newName" placeholder="新方案的名称" data-new-name @keyup.enter="create" />
       <button :disabled="!newName.trim()" data-new @click="create">新建</button>
@@ -56,6 +69,10 @@ async function create() {
     </header>
 
     <div v-if="page === 'editor' && state.error" class="message error" data-error @click="editor.dismiss()">{{ state.error }} <span class="close">点一下关闭</span></div>
+    <div v-else-if="page === 'editor' && state.candidateOf" class="message candidate" data-candidate>
+      这是助手会话的候选方案，还没有采纳：可以选一幅图像运行，逐个节点看中间结果。改动之后，助手的报告就不再对得上它。
+      <a class="back" @click="page = 'assistant'">回到方案助手</a>
+    </div>
     <div v-else-if="page === 'editor' && state.notice" class="message notice" data-notice>
       {{ state.notice }}
       <button v-if="state.publishedVersionId" data-make-release @click="editor.createRelease()">做成上线包</button>
@@ -68,6 +85,7 @@ async function create() {
       <aside class="right"><ParamPanel /></aside>
       <section class="bottom"><PreviewPanel /></section>
     </template>
+    <section v-else-if="page === 'assistant'" class="whole"><AssistantPage @open-recipe="openFromAssistant" /></section>
     <section v-else-if="page === 'releases'" class="whole"><ReleasesPage /></section>
     <section v-else class="whole"><StationsPage /></section>
   </div>
@@ -93,6 +111,8 @@ async function create() {
 .message.error { cursor: pointer; }
 .message.error { background: #fef2f2; color: #b91c1c; border-bottom: 1px solid #fecaca; }
 .message.notice { background: #f0fdf4; color: #15803d; border-bottom: 1px solid #bbf7d0; }
+.message.candidate { background: #fffbeb; color: #b45309; border-bottom: 1px solid #fde68a; }
+.back { margin-left: 10px; color: var(--accent); cursor: pointer; }
 .close { float: right; opacity: 0.6; font-size: 11px; cursor: pointer; }
 .left { grid-area: left; background: var(--panel); border-right: 1px solid var(--border); min-height: 0; }
 .center { grid-area: center; min-height: 0; min-width: 0; }

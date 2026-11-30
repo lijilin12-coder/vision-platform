@@ -45,6 +45,8 @@ npm run dev
 | `src/platform/types.ts` | 和后端交换的数据长什么样 |
 | `src/editor.ts` | 编辑器的状态和操作：当前的方案、选中的节点、运行的结果；加节点、连线、改参数、自动重新运行 |
 | `src/stations.ts` | 工位页面的状态和操作：工位列表、部署、开始和停止、隔半秒取一次新的检测记录 |
+| `src/releases.ts` | 上线包页面：上线包、基准图集、验收检查 |
+| `src/assistant.ts` | 方案助手页面：填任务书、开始、隔一秒看一次进度、取消、采纳或放弃（[设计](../docs/ddd/19-assistant-web.md)） |
 | `src/components/*.vue` | 看得见的部分：算子面板、画布、节点、参数面板、预览。它们只做显示，把用户的动作交给 `editor` |
 | `src/main.ts` | 把上面这些组装起来 |
 
@@ -60,14 +62,14 @@ npm run dev
 
 ```bash
 npm test             # 单元测试：编辑器的状态和操作，对着一个假的后端。不需要启动后端，也不需要浏览器
-npm run e2e          # 端到端：真的浏览器 + 真的后端。要先编译好后端和界面（npm run build）
+npm run e2e          # 端到端：真的浏览器 + 真的后端（编辑器一套、方案助手一套）。要先编译好后端和界面（npm run build）
 ```
 
 `npm run e2e` 需要 Playwright：`npm install --no-save playwright`，然后 `npx playwright install chromium`。
 
 ## 现在还没有的
 
-- 用鼠标框匹配模板（现在只能用命令行框）
+- 用鼠标框匹配模板（现在只能用命令行框）；方案助手页面上也因此选不了需要模板的工作流
 - 撤销 / 重做；改方案的名称；删除方案
-- 训练、模型仓库、方案助手、方案包的页面
+- 训练、模型仓库、方案包的页面
 - 节点在画布上的位置只记在这个浏览器里，不属于方案：换一台电脑打开，会重新自动排

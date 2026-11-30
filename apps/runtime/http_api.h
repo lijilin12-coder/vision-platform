@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 
+#include "assist_runner.h"
 #include "platform.h"
 
 namespace vision::runtime {
@@ -32,6 +33,9 @@ public:
     // 让服务同时提供界面的文件（web/dist 那个目录）：浏览器打开 http://<地址>/ 就是界面。
     // 目录不存在时返回 false，接口照常可用。要在 serve() 之前调用。
     bool serveWebFiles(const std::string& directory);
+
+    // 让方案助手在后台运行的部件。启动时用它加大模型顾问（--llm）；测试用它加假的顾问
+    platform::AssistRunner& assistRunner();
 
 private:
     struct Impl;
