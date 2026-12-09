@@ -146,4 +146,4 @@ Claude Code 就是一个 harness。仓库根目录的 `CLAUDE.md` 是写给它�
 
 ## 下一课
 
-第 1 课：给会 C++ 的人的 Python（计划中）。
+[第 1 课：给会 C++ 的人的 Python](../lesson01/README.md)。
