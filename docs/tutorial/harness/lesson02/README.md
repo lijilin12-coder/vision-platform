@@ -335,4 +335,4 @@ python -m unittest -v
 
 ## 下一课
 
-第 3 课：工具调用（计划中）。
+[第 3 课：工具调用](../lesson03/README.md)。
