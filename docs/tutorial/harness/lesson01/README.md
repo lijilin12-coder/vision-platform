@@ -467,4 +467,4 @@ python -m unittest -v test_lesson01.JournalTest.test_entries_come_back_in_order
 
 ## 下一课
 
-第 2 课：大模型只是一个函数（计划中）。
+[第 2 课：大模型只是一个函数](../lesson02/README.md)。
