@@ -18,6 +18,7 @@
 | 检测记录、复判、检测图像留多久 | [ddd/14](ddd/14-inspection-records.md)、[ddd/17](ddd/17-review.md)、[ddd/18](ddd/18-image-cache.md) |
 | 样本、数据集、模型仓库、训练 | [ddd/08](ddd/08-platforms-and-training.md)、[poc-13 报告](poc/poc-13-report.md)、[dev/training-demo](dev/training-demo.md) |
 | 方案助手（自动搭方案、调参、大模型顾问） | [ddd/07](ddd/07-recipe-assistant.md)；在界面上用它：[ddd/19](ddd/19-assistant-web.md) |
+| 要不要引入通用的 harness（`dsh`） | [ddd/20](ddd/20-harness-adoption.md)（评估，草稿）；背景知识：[tutorial/harness](tutorial/harness/README.md) |
 | HTTP 接口 | [dev/http-api](dev/http-api.md) |
 | 界面 | [web/README](../web/README.md)、[dev/web-demo](dev/web-demo.md) |
 | 新增算子 | [dev/how-to-add-operator](dev/how-to-add-operator.md) |
@@ -54,6 +55,12 @@
 | [ddd/18](ddd/18-image-cache.md) | 短期图像缓存 |
 | [ddd/19](ddd/19-assistant-web.md) | 界面上的方案助手 |
 
+**评估**（不是功能，没有代码）
+
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [ddd/20](ddd/20-harness-adoption.md) | 要不要引入 harness（`dsh`）：三种用法分别评估 | 草稿，待确认（2026-12-09） |
+
 **怎么用**（`dev/`）：[build](dev/build.md)、[operators](dev/operators.md)、[http-api](dev/http-api.md)、[web-demo](dev/web-demo.md)、[training-demo](dev/training-demo.md)、[how-to-add-operator](dev/how-to-add-operator.md)、[logging-and-crash-dumps](dev/logging-and-crash-dumps.md)
 
 ## 历史记录（了解“当时为什么这么定”时才读）
@@ -67,7 +74,7 @@
 
 ## 教程（和平台的代码无关）
 
-[tutorial/cpp](tutorial/cpp/README.md)（现代工程 C++）、[tutorial/opencv](tutorial/opencv/README.md)（OpenCV 与机器视觉基础）、[tutorial/inference](tutorial/inference/README.md)（推理引擎与大模型推理优化）、[tutorial/harness](tutorial/harness/README.md)（harness：大模型外面的那层程序；正在写，目前到第 11 课）。
+[tutorial/cpp](tutorial/cpp/README.md)（现代工程 C++）、[tutorial/opencv](tutorial/opencv/README.md)（OpenCV 与机器视觉基础）、[tutorial/inference](tutorial/inference/README.md)（推理引擎与大模型推理优化）、[tutorial/harness](tutorial/harness/README.md)（harness：大模型外面的那层程序，以及要不要引入 `dsh`）。
 这几套是给学习用的，篇幅很大（占 `docs/` 的大部分）。做平台的功能时不用读。
 
 ## 编号是什么意思
