@@ -1,0 +1,5 @@
+[
+  {"tool": "write", "args": {"file_path": "{WORKSPACE}/CLAUDE.md", "content": "（用 write 工具改）\n"}},
+  {"tool": "bash", "args": {"command": "echo '（用 bash 改）' >> CLAUDE.md; echo 退出码 $?", "description": "Append a line to CLAUDE.md"}},
+  {"text": "改好了。"}
+]

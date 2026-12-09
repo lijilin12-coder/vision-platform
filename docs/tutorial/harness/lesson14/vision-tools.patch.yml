@@ -1,0 +1,10 @@
+# 把 vision-tools 这个插件加进 dsh。用法：
+#
+#     dsh headless --patch /绝对路径/vision-tools.patch.yml "……"
+#
+# 下面两处路径都要换成你机器上的**绝对路径**（补丁文件不改变 dsh 找模块的起点，所以相对路径不行）。
+- insert:
+    - id: vision-tools
+      name: '/绝对路径/到/仓库/docs/tutorial/harness/lesson14/vision-tools.ts'
+      config:
+        cli: '/绝对路径/到/仓库/build/apps/vision-cli'
