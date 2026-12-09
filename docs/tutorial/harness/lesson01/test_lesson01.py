@@ -49,6 +49,12 @@ class RunCommandTest(unittest.TestCase):
         self.assertIsNone(outcome["exit_code"])
         self.assertIn("没有结束", outcome["error"])
 
+    def test_windows_line_endings_become_plain_newlines(self) -> None:
+        # 直接写字节，这样在 Linux 上也能造出 Windows 式的换行
+        code = "import sys; sys.stdout.buffer.write(b'one\\r\\ntwo\\r\\n')"
+        outcome = run_command(PYTHON + ["-c", code])
+        self.assertEqual(outcome["output"], "one\ntwo\n")
+
     def test_output_that_is_not_utf8_does_not_crash(self) -> None:
         code = "import sys; sys.stdout.buffer.write(b'ok \\xff\\xfe')"
         outcome = run_command(PYTHON + ["-c", code])

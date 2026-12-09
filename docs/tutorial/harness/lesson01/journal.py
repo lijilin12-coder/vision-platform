@@ -68,6 +68,8 @@ def run_command(args: list[str], timeout: float = 10.0) -> dict:
         return {"exit_code": None, "error": f"超过 {timeout} 秒没有结束"}
     # 收到的输出是字节。别的程序不一定用 UTF-8 输出，解不出来的字节用 � 代替，不要因此崩溃
     output = (finished.stdout + finished.stderr).decode("utf-8", errors="replace")
+    # Windows 上的程序换行时输出的是 \r\n 两个字符。统一成 \n，免得同一条命令在两种系统上记下的内容不一样
+    output = output.replace("\r\n", "\n")
     return {"exit_code": finished.returncode, "output": output}
 
 
