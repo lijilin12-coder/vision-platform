@@ -292,4 +292,4 @@ python -m unittest -v
 
 ## 下一课
 
-第 9 课：JavaScript 对照 C++ 和 Python（计划中）。
+[第 9 课：JavaScript 对照 C++ 和 Python](../lesson09/README.md)。
