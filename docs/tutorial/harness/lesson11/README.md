@@ -370,4 +370,4 @@ node ../../../../web/node_modules/typescript/bin/tsc -p .
 
 ## 下一课
 
-第 12 课：把 dsh 跑起来（计划中）。
+[第 12 课：把 dsh 跑起来](../lesson12/README.md)。

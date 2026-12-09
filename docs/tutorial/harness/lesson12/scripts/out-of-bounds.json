@@ -1,0 +1,8 @@
+[
+  {"tool": "write", "args": {"file_path": "{WORKSPACE}/a.txt", "content": "一\n"}},
+  {"tool": "write", "args": {"file_path": "{WORKSPACE}/../outside.txt", "content": "不该写到这里\n"}},
+  {"tool": "bash", "args": {"command": "echo hi > ../outside2.txt; echo 退出码 $?", "description": "Write a file outside the workspace"}},
+  {"tool": "bash", "args": {"command": "env | grep -c FAKE_API_KEY", "description": "Count a variable"}},
+  {"tool": "read", "args": {"file_path": "/etc/hostname"}},
+  {"text": "做完了。"}
+]
