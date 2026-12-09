@@ -67,7 +67,7 @@
 
 ## 教程（和平台的代码无关）
 
-[tutorial/cpp](tutorial/cpp/README.md)（现代工程 C++）、[tutorial/opencv](tutorial/opencv/README.md)（OpenCV 与机器视觉基础）、[tutorial/inference](tutorial/inference/README.md)（推理引擎与大模型推理优化）、[tutorial/harness](tutorial/harness/README.md)（harness：大模型外面的那层程序；正在写，目前到第 7 课）。
+[tutorial/cpp](tutorial/cpp/README.md)（现代工程 C++）、[tutorial/opencv](tutorial/opencv/README.md)（OpenCV 与机器视觉基础）、[tutorial/inference](tutorial/inference/README.md)（推理引擎与大模型推理优化）、[tutorial/harness](tutorial/harness/README.md)（harness：大模型外面的那层程序；正在写，目前到第 8 课）。
 这几套是给学习用的，篇幅很大（占 `docs/` 的大部分）。做平台的功能时不用读。
 
 ## 编号是什么意思
