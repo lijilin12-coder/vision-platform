@@ -71,7 +71,7 @@
 | 课 | 主题 | 学完能做什么 | 和项目的关系 | 状态 |
 |---|---|---|---|---|
 | [09](lesson09/README.md) | JavaScript 对照 C++ 和 Python | 值和对象、函数和闭包、模块；Node.js、`npm`、`pnpm` 各是什么 | `web/package.json` | ✅ |
-| 10 | 异步 | `Promise`、`async` / `await`、事件循环；和 C++ 线程的区别 | `HttpPlatformClient.ts` | 计划中 |
+| [10](lesson10/README.md) | 异步 | `Promise`、`async` / `await`、事件循环；和 C++ 线程的区别 | `HttpPlatformClient.ts` | ✅ |
 | 11 | TypeScript 的类型 | 接口、泛型、联合类型；读懂类型报错 | `editor.ts`、`assistant.ts` | 计划中 |
 
 ### 第三部分：dsh 本身
