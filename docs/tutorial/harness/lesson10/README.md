@@ -330,4 +330,4 @@ node --test
 
 ## 下一课
 
-第 11 课：TypeScript 的类型（计划中）。
+[第 11 课：TypeScript 的类型](../lesson11/README.md)。
