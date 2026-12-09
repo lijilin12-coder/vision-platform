@@ -80,6 +80,9 @@ try {
   console.log("标准 1：从空白搭出方案");
   await page.fill("[data-new-name]", "界面搭的亮斑检测");
   await page.click("[data-new]");
+  // “新建”要等后端回应。方案建好之前算子是灰的，点了会被忽略（节点不出现，下面就一直等到超时），
+  // 所以先等算子变成可以点的，再去点
+  await page.waitForSelector('[data-operator="vision.image_input"]:not(.disabled)');
   for (const op of ["image_input", "to_gray", "threshold", "blob", "judge_count"]) {
     const before = await page.locator("[data-node]").count();
     await page.click(`[data-operator="vision.${op}"]`);
