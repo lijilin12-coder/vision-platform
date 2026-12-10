@@ -1,0 +1,4 @@
+[
+  {"text": "我看一下。", "tool": "read", "args": {"file_path": "{WORKSPACE}/notes.txt"}},
+  {"text": "你要在周五之前交实验报告。"}
+]

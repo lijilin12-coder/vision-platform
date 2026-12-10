@@ -134,6 +134,9 @@ try {
   check((await page.locator("[data-assist-adopt]").count()) === 0, "采纳之后没有“采纳”“放弃”按钮了");
   check((await page.textContent("[data-assist-notice]")).includes("仍然需要你自己发布"), "提示：采纳不是发布");
   await page.click('[data-tab="editor"]');
+  // 采纳之前，这个候选方案自己就占着下拉框里的一项（“没采纳的候选方案”），所以只数下拉框有几项的话，
+  // 方案列表还没刷新时条件就已经满足了。先等“还没有采纳”的提示消失：它消失了，列表才是刷新过的
+  await page.waitForSelector("[data-candidate]", { state: "detached" });
   await page.waitForFunction(() => document.querySelectorAll("[data-recipe-select] option:not([disabled])").length === 1);
   check((await page.textContent("[data-recipe-select] option:not([disabled])")).includes("助手候选"), "采纳之后，方案出现在“打开方案”里");
   check((await page.locator("[data-candidate]").count()) === 0, "不再提示“还没有采纳”");

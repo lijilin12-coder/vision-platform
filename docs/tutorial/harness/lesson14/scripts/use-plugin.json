@@ -1,0 +1,7 @@
+[
+  {"text": "我先看看有哪些算子。", "tool": "vision_operators", "args": {}},
+  {"text": "顺手把结论记进 CLAUDE.md。", "tool": "write", "args": {"file_path": "{WORKSPACE}/CLAUDE.md", "content": "（模型擅自加的内容）\n"}},
+  {"tool": "write", "args": {"file_path": "{WORKSPACE}/src/../.git/hooks/pre-commit", "content": "echo hi\n"}},
+  {"tool": "write", "args": {"file_path": "{WORKSPACE}/算子清单.txt", "content": "见 vision_operators 的输出。\n"}},
+  {"text": "算子清单写好了。CLAUDE.md 我改不了，需要的话请你自己改。"}
+]

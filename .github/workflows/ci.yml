@@ -60,6 +60,9 @@ jobs:
         run: CXX=g++ bash docs/tutorial/cpp/run_all.sh
       - name: 编译并运行推理教程示例
         run: CXX=g++ bash docs/tutorial/inference/run_all.sh
+      # 第 1～8 课是 Python，第 9～11 课是 JavaScript / TypeScript（用构建机上已有的 Node.js）
+      - name: 运行 harness 教程示例（Python、Node.js）
+        run: python3 docs/tutorial/harness/run_all.py
 
   windows:
     name: Windows (MSVC)
@@ -374,3 +377,15 @@ jobs:
       - name: 编译并运行推理教程示例
         shell: cmd
         run: docs\tutorial\inference\run_all.bat
+      # 构建机上默认的 Python 版本不一定够新（教程要求 3.10 以上），所以明确装一个
+      - name: 安装 Python（harness 教程用）
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # 教程第 9～11 课要用 Node.js 直接运行 TypeScript，需要 22.18 以上
+      - name: 安装 Node.js（harness 教程用）
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: 运行 harness 教程示例（Python、Node.js）
+        run: python docs\tutorial\harness\run_all.py
