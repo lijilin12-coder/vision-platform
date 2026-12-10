@@ -73,13 +73,22 @@ jobs:
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-cache
     steps:
       - uses: actions/checkout@v4
+      # vcpkg 的二进制缓存：OpenCV 等依赖编译好之后打成的包。有了它，“配置”那一步不用每次从源码编译依赖。
+      #
+      # “取”和“存”分成两步，存的时候键里带着缓存内容的摘要。原因（2026-12-10 发现的）：
+      # 以前只用一步 actions/cache，键是 vcpkg.json 的摘要。构建机上的编译器或 vcpkg 一升级，
+      # 旧缓存里的包就对不上了，vcpkg 只好重新编译；可是 vcpkg.json 没变，键还是那一个，
+      # GitHub 认为“已经命中”，新编译出来的包就不会存回去。结果缓存永远停在过期的那一份，
+      # 每一轮都白白编译五分钟（日志里是：Cache hit …，紧接着 Restored 0 package(s)）。
       - name: 准备 vcpkg 二进制缓存目录
         run: New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE
-      - name: 恢复 vcpkg 二进制缓存
-        uses: actions/cache@v4
+      - name: 取回 vcpkg 二进制缓存（最近存的那一份）
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}\.vcpkg-cache
-          key: vcpkg-x64-windows-static-md-${{ hashFiles('vcpkg.json') }}
+          # 这个键本身不会命中（每次运行都不同）；靠下面的前缀取回最近存的一份
+          key: vcpkg-x64-windows-static-md-run-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: vcpkg-x64-windows-static-md-
       - name: 安装 Ninja
         run: choco install ninja -y --no-progress
@@ -91,8 +100,27 @@ jobs:
         # “设置 MSVC 环境”会把 VCPKG_ROOT 改成 Visual Studio 自带的 vcpkg，这里改回来
         shell: pwsh
         run: Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=C:\vcpkg"
-      - name: 配置（首次会编译 OpenCV，较慢）
+      - name: 配置（缓存里没有合用的包时会编译 OpenCV，较慢）
         run: cmake --preset windows
+      - name: 整理 vcpkg 二进制缓存
+        shell: pwsh
+        run: |
+          # 60 天没有重新生成过的包删掉：过期的包不会一直攒着；还在用的包被删了也只是下一轮重新编译一次
+          $cache = $env:VCPKG_DEFAULT_BINARY_CACHE
+          $all = @(Get-ChildItem $cache -Recurse -File)
+          $old = @($all | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-60) })
+          $old | Remove-Item -Force
+          $left = @(Get-ChildItem $cache -Recurse -File)
+          $size = [math]::Round((($left | Measure-Object Length -Sum).Sum) / 1MB)
+          Write-Host "缓存里原有 $($all.Count) 个文件，删掉了 $($old.Count) 个超过 60 天的，现在 $($left.Count) 个，共 $size MB"
+      # 紧跟在“配置”后面存：后面的编译、测试失败了，编译好的依赖也已经存下来了。
+      # 键是缓存内容的摘要：内容和取回来的那一份一样时不用再存；不一样（重新编译过）就存成新的一份。
+      - name: 存回 vcpkg 二进制缓存（内容变了才存）
+        if: steps.vcpkg-cache.outputs.cache-matched-key != format('vcpkg-x64-windows-static-md-{0}', hashFiles('.vcpkg-cache/**'))
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}\.vcpkg-cache
+          key: vcpkg-x64-windows-static-md-${{ hashFiles('.vcpkg-cache/**') }}
       - name: 编译
         run: cmake --build --preset windows
       - name: 测试
